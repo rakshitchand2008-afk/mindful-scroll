@@ -1,0 +1,20 @@
+{
+    "manifest_version": 3,
+    "name": "Mindful Scroll Assistant",
+    "version": "0.1",
+    "description": "An AI-powered digital well-being assistant that helps users maintain a healthy relationship with social media by providing personalized reminders and insights based on their scrolling habits.",
+    "permissions": [
+        "storage"  
+    ],
+    "content_scripts": [
+        {
+         "matches": [
+            "https://www.youtube.com/*"
+         ],
+         "js": [
+            "content.js"
+         ],
+         "run_at": "document_end"
+        }
+    ]
+}
