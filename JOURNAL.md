@@ -21,3 +21,5 @@ To shift digital well-being design from restrictive paradigms(hard bloacking) to
 
 ## Day-1 (1/08/2026)
 Got the basic project setup done.Created manifest.json to handle the chrome extension permissions.Had a weird bug in content.js where the console printed out\${data.totalWatchTime} as plain text instead of the actual number. Turns out it was a syntactical error, I used single quotes instead of backtics(`).After switching to backtics it correctly printed 133 seconds on reload.
+## Day-2(2/08/2026)
+Edited the code inside content.js,shorts at youtube home page are not visible anymore.
