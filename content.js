@@ -7,7 +7,7 @@ function blockShorts() {
         //Check if the link contains "/shorts/"
         if (link.href && link.href.includes("/shorts/")) {
             //Find the big box container card that holds that video clip
-            const videoBox = link.closest("ytd-rich-item-renderer") || link.closest("ytd-video-renderer") || link.closest("ytd-reel-item-renderer");
+            const videoBox = link.closest("ytd-rich-item-renderer") || link.closest("ytd-video-renderer") || link.closest("ytd-reel-item-renderer") || link.closest("ytd-grid-video-renderer") || link.closest("ytd-compact-video-renderer") || link.closest("ytd-item-section-renderer");
             if (videoBox) {
                 videoBox.style.display = "none"; //Wipe it fro the screen entirely
             }
