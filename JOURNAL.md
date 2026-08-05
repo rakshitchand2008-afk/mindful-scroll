@@ -8,7 +8,7 @@
 ## System Vision and Milestones
 
 ### Core Research Objective
-To shift digital well-being design from restrictive paradigms(hard bloacking) to reflective paradigms (cognitive transparency).System will deconstruct short form media elements as fast editing cuts,sensory rewards and psychological hooks that makes the user prone to doomscrolling.
+To shift digital well-being design from restrictive paradigms(hard blocking) to reflective paradigms (cognitive transparency).System will deconstruct short form media elements as fast editing cuts,sensory rewards and psychological hooks that makes the user prone to doomscrolling.
 
 ### Key Target Features
 1.**Explainable Deconstruction:** Rather than labeling content, AI explains driving video hook loops(e.g. ., curiosity gaps, extreme visual pacing).
