@@ -25,3 +25,15 @@ Got the basic project setup done.Created manifest.json to handle the chrome exte
 Edited the code inside content.js,shorts at youtube home page are not visible anymore.
 ## Day-3(5/08/2026)
 Shorts were still visible in recommendation tab while watching long form content,did some tweaking and now they are fixed.
+## Day-4(17/08/2026)
+Stabilized content.js
+ Cleaned up duplicate scroll listeners and variables.
+ Consolidated beforeunload events into one handler.
+ Ensured Shorts-blocking logic wipes out entire video containers, not just links.
+Added metric updates (watchTime and scrollDistance) into chrome.storage.local.
+
+Metrics Tracking
+ Watch time is now logged per session and accumulated in storage.
+ Scroll distance is tracked continuously and saved when leaving the page.
+ Each blocked Shorts link adds a “saved time” estimate (currently 60 seconds).
+

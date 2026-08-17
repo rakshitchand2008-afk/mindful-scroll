@@ -1,58 +1,69 @@
-//blocking engine- looks for shorts and hides them
-function blockShorts() {
-    //Grab every single link on webpage
-    const links = document.querySelectorAll("a");
-
-    links.forEach(link => {
-        //Check if the link contains "/shorts/"
-        if (link.href && link.href.includes("/shorts/")) {
-            //Find the big box container card that holds that video clip
-            const videoBox = link.closest("ytd-rich-item-renderer") || link.closest("ytd-video-renderer") || link.closest("ytd-reel-item-renderer") || link.closest("ytd-grid-video-renderer") || link.closest("ytd-compact-video-renderer") || link.closest("ytd-item-section-renderer") || link.closest("ytd-search") || link.closest("ytd-video-preview");
-            if (videoBox) {
-                videoBox.style.display = "none"; //Wipe it from the screen entirely
-            }
-        }
-    });
-}      
-        
-//print the total accumulated watch time directly to the console when youtube loads
-chrome.storage.local.get({ totalWatchTime: 0}, (data) => {
-    console.log(`[Mindful Scroll] Total Saved Time: ${data.totalWatchTime} seconds.`);
+ // Print accumulated watch time when YouTube loads
+chrome.storage.local.get({ totalWatchTime: 0 }, (data) => {
+  console.log(`[Mindful Scroll] Total Saved Time: ${data.totalWatchTime} seconds.`);
 });
 
 let pageStartTime = Date.now();
-
 console.log("[Mindful Scroll] Timer active.");
 
-window.addEventListener("beforeunload", () => {
-    const totalTimeSpentSeconds = Math.round((Date.now() - pageStartTime) / 1000);
-    
-    chrome.storage.local.get({ totalWatchTime: 0 }, (data) => {
-        const updatedTime = data.totalWatchTime + totalTimeSpentSeconds;
-        chrome.storage.local.set({ totalWatchTime: updatedTime});
-    });
-});
-
-// run the blocker when page loads
-blockShorts();
-
-//Run it continuously as you scroll down the page to catch new shorts that load dynamically
-const scrollObserver = new MutationObserver(() => blockShorts());
-scrollObserver.observe(document.body, { childList: true, subtree: true });
-
+// Track scroll distance
 let scrollDistance = 0;
 let lastScrollTop = 0;
 
 window.addEventListener("scroll", () => {
   const currentScrollTop = window.scrollY;
-  scrollDistance += Math.abs(currentScrollTop - lastScrollTop);
-  lastScrollTop = currentScrollTop;
+  const delta = Math.abs(currentScrollTop - lastScrollTop);
+  if (delta > 0) {
+    updateMetrics(0, delta);
+    scrollDistance += delta;
+    lastScrollTop = currentScrollTop;
+  }
 });
 
-// When leaving the page, save scroll distance
+// Save metrics when leaving the page
 window.addEventListener("beforeunload", () => {
-  chrome.storage.local.get({ totalScroll: 0 }, (data) => {
-    chrome.storage.local.set({ totalScroll: data.totalScroll + scrollDistance });
+  const totalTimeSpentSeconds = Math.round((Date.now() - pageStartTime) / 1000);
+
+  chrome.storage.local.get({ totalWatchTime: 0, totalScroll: 0 }, (data) => {
+    chrome.storage.local.set({
+      totalWatchTime: data.totalWatchTime + totalTimeSpentSeconds,
+      totalScroll: data.totalScroll + scrollDistance
+    });
   });
 });
 
+// Update metrics helper
+function updateMetrics(watchTimeDelta, scrollDelta) {
+  chrome.storage.local.get({ totalWatchTime: 0, totalScroll: 0 }, (data) => {
+    chrome.storage.local.set({
+      totalWatchTime: data.totalWatchTime + watchTimeDelta,
+      totalScroll: data.totalScroll + scrollDelta
+    });
+  });
+}
+
+// Shorts blocker
+function blockShorts() {
+  const links = document.querySelectorAll("a");
+  links.forEach(link => {
+    if (link.href && link.href.includes("/shorts/")) {
+      const videoBox = link.closest("ytd-rich-item-renderer") ||
+                       link.closest("ytd-video-renderer") ||
+                       link.closest("ytd-reel-item-renderer") ||
+                       link.closest("ytd-grid-video-renderer") ||
+                       link.closest("ytd-compact-video-renderer") ||
+                       link.closest("ytd-item-section-renderer") ||
+                       link.closest("ytd-search") ||
+                       link.closest("ytd-video-preview");
+      if (videoBox) {
+        videoBox.style.display = "none";
+        updateMetrics(60, 0); // assume each blocked short saves ~60 seconds
+      }
+    }
+  });
+}
+
+// Run blocker on load and continuously
+blockShorts();
+const scrollObserver = new MutationObserver(() => blockShorts());
+scrollObserver.observe(document.body, { childList: true, subtree: true });
