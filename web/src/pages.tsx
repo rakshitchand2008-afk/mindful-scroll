@@ -27,7 +27,7 @@ import {
 } from 'recharts'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { DateFilter } from './components/DateFilter'
-import { Banner, Button, Card, controlClass, Field, Logo, PageHeader } from './components/ui'
+import { Banner, Button, Card, controlClass, Field, JournalTitle, Logo, PageHeader } from './components/ui'
 import { useApp, useBundle, type ImportResult } from './context/AppState'
 import { analyzeAttention } from './lib/attention'
 import { formatDay, formatDuration, formatPercent, localDateKey } from './lib/dates'
@@ -167,28 +167,28 @@ function SectionTitle({ title, note }: { title: string; note?: string }) {
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
       <h2 className="font-serif text-xl text-ink">{title}</h2>
-      {note ? <p className="text-xs text-muted">{note}</p> : null}
+      {note ? <p className="journal-section-note text-xs text-muted">{note}</p> : null}
     </div>
   )
 }
 
 function LoadingView() {
   return (
-    <div className="grid min-h-screen place-items-center bg-paper text-sm text-muted">
-      Preparing your workspace…
+    <div className="journal-auth grid min-h-screen place-items-center text-sm text-muted">
+      <span className="journal-loading"><span aria-hidden="true" />Preparing your workspace…</span>
     </div>
   )
 }
 
 function SectionTabs({ items }: { items: { to: string; label: string; end?: boolean }[] }) {
   return (
-    <nav aria-label="Section pages" className="mb-6 flex gap-1 overflow-x-auto border-b border-line">
+    <nav aria-label="Section pages" className="journal-tabs mb-6 flex gap-1 overflow-x-auto border-b border-line">
       {items.map((item) => (
         <NavLink
           key={item.to}
           end={item.end}
           to={item.to}
-          className={({ isActive }) => `shrink-0 border-b-2 px-3 py-2.5 text-sm transition-colors ${isActive ? 'border-[#8870b5] font-medium text-[#51416b]' : 'border-transparent text-muted hover:text-ink'}`}
+          className={({ isActive }) => `journal-paper-tab shrink-0 ${isActive ? 'font-medium text-[#51416b]' : 'text-muted'}`}
         >
           {item.label}
         </NavLink>
@@ -252,13 +252,13 @@ export function AccessPage({ mode }: { mode: 'login' | 'signup' }) {
   }
 
   return (
-    <div className="min-h-screen bg-paper px-5 py-8 text-ink sm:px-8 sm:py-12">
+    <div className="journal-auth min-h-screen px-5 py-8 text-ink sm:px-8 sm:py-12">
       <div className="mx-auto grid min-h-[calc(100vh-4rem)] max-w-6xl items-center gap-12 lg:grid-cols-[1fr_430px]">
         <section className="max-w-2xl">
           <Logo />
           <p className="mt-16 text-[11px] font-semibold tracking-[0.2em] text-accent uppercase">A calmer view of your attention</p>
           <h1 className="mt-5 max-w-xl font-serif text-5xl leading-[1.05] tracking-tight text-ink sm:text-6xl">
-            Notice your patterns. Choose your next move.
+            <JournalTitle>Notice your patterns. Choose your next move.</JournalTitle>
           </h1>
           <p className="mt-6 max-w-lg text-base leading-7 text-muted">
             Mind Scroll helps you understand recorded viewing time and notice patterns, so you can make more intentional choices without judgment.
@@ -353,11 +353,11 @@ export function ResetPage() {
   }
 
   return (
-    <div className="min-h-screen bg-paper px-5 py-8 text-ink">
+    <div className="journal-auth min-h-screen px-5 py-8 text-ink">
       <div className="mx-auto max-w-md pt-12">
         <Logo to="/login" />
         <Card className="mt-8 p-6 sm:p-8">
-          <h1 className="font-serif text-3xl text-ink">{user ? 'Choose a new password' : 'Reset your password'}</h1>
+          <h1 className="font-serif text-3xl text-ink"><JournalTitle>{user ? 'Choose a new password' : 'Reset your password'}</JournalTitle></h1>
           <p className="mt-2 text-sm leading-6 text-muted">
             {user
               ? 'Enter a new password for your account.'
@@ -500,14 +500,14 @@ export function OverviewPage() {
           <SectionTitle title="Recent records" note="Latest activity in this range" />
           {summary.recent.length ? (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] text-left text-sm">
+              <table className="journal-table w-full min-w-[560px] text-left text-sm">
                 <thead className="border-b border-line text-xs text-muted">
                   <tr><th className="pb-3 font-medium">Content</th><th className="pb-3 font-medium">Category</th><th className="pb-3 font-medium">Format</th><th className="pb-3 text-right font-medium">Time</th></tr>
                 </thead>
                 <tbody className="divide-y divide-line/70">
                   {summary.recent.slice(0, 6).map((event) => (
                     <tr key={event.id}>
-                      <td className="py-3 pr-4"><p className="max-w-[260px] truncate text-ink">{event.title}</p><p className="mt-0.5 text-xs text-muted">{event.channel || 'Unknown source'} · {formatDay(event.timestamp)}</p></td>
+                      <td className="py-3 pr-4"><p className="max-w-[260px] truncate text-ink">{event.title}</p><p className="mt-0.5 text-xs text-muted">{event.channel || 'Unknown source'} · <span className="journal-date-label">{formatDay(event.timestamp)}</span></p></td>
                       <td className="py-3 text-muted">{event.source === 'extension' ? 'Unclassified' : CATEGORY_LABELS[event.category]}</td>
                       <td className="py-3 text-muted">{event.contentType === 'long_form' ? 'Long-form' : event.contentType}</td>
                       <td className="py-3 text-right text-ink">{formatDuration(event.durationSeconds)}</td>
@@ -739,7 +739,7 @@ export function ContentPage() {
         </div>
         {events.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
+            <table className="journal-table w-full min-w-[780px] text-left text-sm">
               <thead className="border-b border-line text-xs text-muted">
                 <tr><th className="pb-3 pr-3 font-medium">Content</th><th className="pb-3 pr-3 font-medium">Format</th><th className="pb-3 pr-3 font-medium">Duration</th><th className="pb-3 pr-3 font-medium">Recorded</th><th className="pb-3 font-medium">Category label</th></tr>
               </thead>
@@ -749,7 +749,7 @@ export function ContentPage() {
                     <td className="py-3 pr-3"><p className="max-w-[290px] truncate text-ink">{event.title}</p><p className="mt-0.5 text-xs text-muted">{event.channel || 'Unknown source'} · {event.source}</p></td>
                     <td className="py-3 pr-3 text-muted">{event.contentType === 'long_form' ? 'Long-form' : event.contentType === 'shorts' ? 'Short-form' : 'Page'}</td>
                     <td className="py-3 pr-3 text-ink">{formatDuration(event.durationSeconds)}</td>
-                    <td className="py-3 pr-3 text-muted">{new Date(event.timestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
+                    <td className="journal-date-label py-3 pr-3 text-muted">{new Date(event.timestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                     <td className="py-3">
                       <label className="sr-only" htmlFor={`category-${event.id}`}>Correct category for {event.title}</label>
                       <select id={`category-${event.id}`} className="max-w-48 rounded-lg border border-line bg-paper px-2 py-1.5 text-xs text-ink" value={event.category} onChange={(change) => correct(event.contentId, change.target.value as Category)}>
@@ -956,7 +956,7 @@ export function ReportsPage() {
         <p className="text-sm text-muted">{report.label} · {report.start} — {report.end}</p>
         <div className="flex flex-wrap gap-2">
           {(['day', 'week', 'month'] as const).map((value) => (
-            <button key={value} aria-pressed={period === value} className={`rounded-lg px-3 py-2 text-sm capitalize transition-colors ${period === value ? 'bg-[#e8dff7] font-medium text-[#51416b]' : 'border border-line bg-paper-2 text-muted hover:text-ink'}`} onClick={() => setPeriod(value)} type="button">{value}</button>
+            <button key={value} aria-pressed={period === value} className={`journal-paper-tab journal-filter-tab rounded-lg px-3 py-2 text-sm capitalize transition-colors ${period === value ? 'font-medium text-[#51416b]' : 'text-muted hover:text-ink'}`} onClick={() => setPeriod(value)} type="button">{value}</button>
           ))}
           <Button disabled={!hasActivity} onClick={exportReport} variant="secondary"><Download size={15} /> Export CSV</Button>
         </div>

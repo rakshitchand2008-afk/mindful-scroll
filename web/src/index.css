@@ -3,23 +3,26 @@
 @theme {
   --font-sans: "Source Sans 3", "Segoe UI", sans-serif;
   --font-serif: "Fraunces", Georgia, serif;
+  --font-journal: "Caveat", "Segoe Print", cursive;
   --color-paper: #ffffff;
   --color-paper-2: #faf9fd;
-  --color-ink: #282433;
-  --color-navy: #282433;
+  --color-ink: #302d38;
+  --color-navy: #302d38;
   --color-muted: #777181;
   --color-line: #ece8f1;
   --color-accent: #705991;
-  --color-lavender: #8870b5;
+  --color-lavender: #a994d8;
   --color-sage: #62816e;
-  --color-sand: #f1ecfa;
+  --color-sand: #eee8fa;
   --color-clay: #966c35;
-  --color-lilac: #e8dff7;
-  --color-lilac-strong: #a78bce;
+  --color-lilac: #c9b8f0;
+  --color-lilac-strong: #a994d8;
+  --color-pink-note: #f5e5f0;
+  --color-yellow-note: #f8f0d9;
 }
 
 html {
-  background: var(--color-paper);
+  background: var(--color-paper-2);
   color: var(--color-ink);
   color-scheme: light;
 }
@@ -41,6 +44,17 @@ h3,
   letter-spacing: -0.02em;
 }
 
+h1,
+h2,
+h3,
+h1.font-serif,
+h2.font-serif,
+h3.font-serif {
+  font-family: var(--font-journal);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
 :focus-visible {
   outline: 2px solid var(--color-lavender);
   outline-offset: 3px;
@@ -52,4 +66,23 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

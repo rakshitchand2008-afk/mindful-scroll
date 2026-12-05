@@ -26,15 +26,15 @@ export function DateFilter({
           type="button"
           aria-pressed={value === option.id}
           onClick={() => onChange(option.id)}
-          className={`rounded-lg px-3 py-2 text-sm transition-colors ${value === option.id ? 'bg-[#e8dff7] font-medium text-[#51416b]' : 'border border-line bg-paper-2 text-muted hover:border-[#c5b5dc] hover:text-ink'}`}
+          className={`journal-paper-tab journal-filter-tab rounded-lg px-3 py-2 text-sm transition-colors ${value === option.id ? 'font-medium text-[#51416b]' : 'text-muted hover:text-ink'}`}
         >
           {option.label}
         </button>
       ))}
       {value === 'custom' ? (
         <div className="flex flex-wrap gap-2">
-          <input aria-label="Start date" className="rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.start} onChange={(event) => onCustom({ ...custom, start: event.target.value })} />
-          <input aria-label="End date" className="rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.end} onChange={(event) => onCustom({ ...custom, end: event.target.value })} />
+          <input aria-label="Start date" className="journal-control rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.start} onChange={(event) => onCustom({ ...custom, start: event.target.value })} />
+          <input aria-label="End date" className="journal-control rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.end} onChange={(event) => onCustom({ ...custom, end: event.target.value })} />
         </div>
       ) : null}
     </div>
