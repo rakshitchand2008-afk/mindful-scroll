@@ -19,6 +19,20 @@ declare module '@shared/activity-contract.js' {
     | { ok: true; event: Record<string, unknown> }
     | { ok: false; reason: string }
 
+  export function validateActivityExport(input: unknown):
+    | {
+        ok: true
+        payload: {
+          application: string
+          schemaVersion: number
+          exportedAt: string
+          extensionVersion: string
+          sessions: Record<string, unknown>[]
+          activities: Record<string, unknown>[]
+        }
+      }
+    | { ok: false; reason: string }
+
   export function mapExtensionState(state: unknown): {
     ok: boolean
     events: Record<string, unknown>[]

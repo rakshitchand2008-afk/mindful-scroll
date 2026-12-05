@@ -24,16 +24,17 @@ export function DateFilter({
         <button
           key={option.id}
           type="button"
+          aria-pressed={value === option.id}
           onClick={() => onChange(option.id)}
-          className={`rounded-full px-3 py-1.5 text-sm ${value === option.id ? 'bg-navy text-paper-2' : 'border border-line bg-paper-2 text-navy'}`}
+          className={`rounded-lg px-3 py-2 text-sm transition-colors ${value === option.id ? 'bg-[#e8dff7] font-medium text-[#51416b]' : 'border border-line bg-paper-2 text-muted hover:border-[#c5b5dc] hover:text-ink'}`}
         >
           {option.label}
         </button>
       ))}
       {value === 'custom' ? (
         <div className="flex flex-wrap gap-2">
-          <input className="rounded-xl border border-line bg-paper-2 px-2 py-1 text-sm" type="date" value={custom.start} onChange={(event) => onCustom({ ...custom, start: event.target.value })} />
-          <input className="rounded-xl border border-line bg-paper-2 px-2 py-1 text-sm" type="date" value={custom.end} onChange={(event) => onCustom({ ...custom, end: event.target.value })} />
+          <input aria-label="Start date" className="rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.start} onChange={(event) => onCustom({ ...custom, start: event.target.value })} />
+          <input aria-label="End date" className="rounded-xl border border-line bg-paper-2 px-2 py-1.5 text-sm text-ink" type="date" value={custom.end} onChange={(event) => onCustom({ ...custom, end: event.target.value })} />
         </div>
       ) : null}
     </div>

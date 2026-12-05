@@ -56,6 +56,37 @@ export type ActivityEvent = {
   scrollDistancePx: number | null
 }
 
+export type ExtensionSession = {
+  id: string
+  schemaVersion: 1
+  platform: 'youtube'
+  startedAt: number
+  endedAt: number | null
+  lastActiveAt: number
+  activeMs: number
+  updatedAt: number
+}
+
+export type ExtensionActivity = {
+  id: string
+  schemaVersion: 1
+  sessionId: string
+  platform: 'youtube'
+  surface: 'shorts' | 'watch'
+  contentId: string
+  playbackMs: number
+  startedAt: number
+  endedAt: number | null
+  updatedAt: number
+}
+
+export type ImportedActivityData = {
+  source: 'extension' | 'events'
+  events: ActivityEvent[]
+  sessions: ExtensionSession[]
+  activities: ExtensionActivity[]
+}
+
 export type Preferences = {
   preferredCategories: Category[]
   reduceCategories: Category[]
@@ -108,6 +139,8 @@ export type UserBundle = {
   preferences: Preferences
   settings: Settings
   events: ActivityEvent[]
+  demoEvents: ActivityEvent[] | null
+  importedData: ImportedActivityData | null
   interventionOverrides: InterventionOverride[]
   devices: DeviceRecord[]
   dataMode: DataMode
@@ -117,6 +150,7 @@ export type Store = {
   users: LocalUser[]
   sessionUserId: string | null
   bundles: Record<string, UserBundle>
+  guestImportedData: ImportedActivityData | null
 }
 
 export type RangeKey = 'today' | '7d' | '30d' | 'custom'
@@ -155,6 +189,8 @@ export function emptyBundle(name = ''): UserBundle {
     preferences: defaultPreferences(),
     settings: defaultSettings(name),
     events: [],
+    demoEvents: null,
+    importedData: null,
     interventionOverrides: [],
     devices: [],
     dataMode: 'empty',

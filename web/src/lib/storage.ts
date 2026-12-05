@@ -1,9 +1,9 @@
-import { emptyBundle, type Store, type UserBundle } from './types'
+import { emptyBundle, type ImportedActivityData, type Store, type UserBundle } from './types'
 
 const KEY = 'mindscroll.web.v1'
 
 export function emptyStore(): Store {
-  return { users: [], sessionUserId: null, bundles: {} }
+  return { users: [], sessionUserId: null, bundles: {}, guestImportedData: null }
 }
 
 export function loadStore(): Store {
@@ -18,6 +18,9 @@ export function loadStore(): Store {
       users: parsed.users,
       sessionUserId: typeof parsed.sessionUserId === 'string' ? parsed.sessionUserId : null,
       bundles: parsed.bundles,
+      guestImportedData: parsed.guestImportedData && typeof parsed.guestImportedData === 'object'
+        ? parsed.guestImportedData
+        : null,
     }
   } catch {
     return emptyStore()
@@ -26,6 +29,16 @@ export function loadStore(): Store {
 
 export function saveStore(store: Store): void {
   localStorage.setItem(KEY, JSON.stringify(store))
+}
+
+export function readGuestImportedData(): ImportedActivityData | null {
+  return loadStore().guestImportedData
+}
+
+export function writeGuestImportedData(data: ImportedActivityData | null): void {
+  const store = loadStore()
+  store.guestImportedData = data
+  saveStore(store)
 }
 
 export function readBundle(store: Store, userId: string, name = ''): UserBundle {

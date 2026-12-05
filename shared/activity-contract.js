@@ -23,6 +23,10 @@ export const METHODS = ["rules", "user", "import"];
 
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const CONTENT_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const EXPORT_APPLICATION = "Mind Scroll";
+const EXPORT_SCHEMA_VERSION = 1;
+const MAX_EXPORT_RECORDS = 50_000;
+const MAX_RECORD_DURATION_MS = 90 * 24 * 60 * 60 * 1000;
 
 function asObject(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
@@ -39,6 +43,126 @@ function cleanText(value, max) {
   const text = value.trim();
   if (text.length > max) return null;
   return text;
+}
+
+function validMilliseconds(value) {
+  if (!Number.isSafeInteger(value) || value < 0) return false;
+  const year = new Date(value).getUTCFullYear();
+  return year >= 2000 && year <= 2100;
+}
+
+function cleanExtensionRecords(sessions, activities) {
+  if (!Array.isArray(sessions) || !Array.isArray(activities)) return { ok: false, reason: "records" };
+  if (sessions.length > MAX_EXPORT_RECORDS || activities.length > MAX_EXPORT_RECORDS) {
+    return { ok: false, reason: "too-many" };
+  }
+
+  const cleanSessions = [];
+  const sessionIds = new Set();
+  for (const value of sessions) {
+    const row = asObject(value);
+    if (!row || typeof row.id !== "string" || !ID_RE.test(row.id) || sessionIds.has(row.id)) {
+      return { ok: false, reason: "session-id" };
+    }
+    if (row.schemaVersion !== 1 || row.platform !== "youtube"
+      || !validMilliseconds(row.startedAt) || !validMilliseconds(row.lastActiveAt)
+      || !validMilliseconds(row.updatedAt)
+      || (row.endedAt !== null && !validMilliseconds(row.endedAt))
+      || (row.endedAt !== null && row.endedAt < row.startedAt)
+      || row.lastActiveAt < row.startedAt
+      || !Number.isSafeInteger(row.activeMs) || row.activeMs < 0 || row.activeMs > MAX_RECORD_DURATION_MS) {
+      return { ok: false, reason: "session" };
+    }
+    sessionIds.add(row.id);
+    cleanSessions.push({
+      id: row.id,
+      schemaVersion: 1,
+      platform: "youtube",
+      startedAt: row.startedAt,
+      endedAt: row.endedAt,
+      lastActiveAt: row.lastActiveAt,
+      activeMs: row.activeMs,
+      updatedAt: row.updatedAt,
+    });
+  }
+
+  const cleanActivities = [];
+  const activityIds = new Set();
+  for (const value of activities) {
+    const row = asObject(value);
+    if (!row || typeof row.id !== "string" || !ID_RE.test(row.id) || activityIds.has(row.id)) {
+      return { ok: false, reason: "activity-id" };
+    }
+    if (row.schemaVersion !== 1 || row.platform !== "youtube"
+      || (row.surface !== "shorts" && row.surface !== "watch")
+      || typeof row.contentId !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(row.contentId)
+      || typeof row.sessionId !== "string" || !sessionIds.has(row.sessionId)
+      || !validMilliseconds(row.startedAt) || !validMilliseconds(row.updatedAt)
+      || (row.endedAt !== null && !validMilliseconds(row.endedAt))
+      || (row.endedAt !== null && row.endedAt < row.startedAt)
+      || !Number.isSafeInteger(row.playbackMs) || row.playbackMs < 0 || row.playbackMs > MAX_RECORD_DURATION_MS) {
+      return { ok: false, reason: "activity" };
+    }
+    activityIds.add(row.id);
+    cleanActivities.push({
+      id: row.id,
+      schemaVersion: 1,
+      sessionId: row.sessionId,
+      platform: "youtube",
+      surface: row.surface,
+      contentId: row.contentId,
+      playbackMs: row.playbackMs,
+      startedAt: row.startedAt,
+      endedAt: row.endedAt,
+      updatedAt: row.updatedAt,
+    });
+  }
+  return { ok: true, sessions: cleanSessions, activities: cleanActivities };
+}
+
+export function validateActivityExport(input) {
+  const raw = asObject(input);
+  if (!raw) return { ok: false, reason: "shape" };
+  if (raw.application !== EXPORT_APPLICATION || raw.schemaVersion !== EXPORT_SCHEMA_VERSION) {
+    return { ok: false, reason: "version" };
+  }
+  if (typeof raw.exportedAt !== "string" || Number.isNaN(Date.parse(raw.exportedAt))
+    || new Date(raw.exportedAt).toISOString() !== raw.exportedAt) {
+    return { ok: false, reason: "exportedAt" };
+  }
+  if (typeof raw.extensionVersion !== "string" || raw.extensionVersion.length > 64) {
+    return { ok: false, reason: "extensionVersion" };
+  }
+  const records = cleanExtensionRecords(raw.sessions, raw.activities);
+  if (!records.ok) return records;
+  return {
+    ok: true,
+    payload: {
+      application: EXPORT_APPLICATION,
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      exportedAt: new Date(raw.exportedAt).toISOString(),
+      extensionVersion: raw.extensionVersion,
+      sessions: records.sessions,
+      activities: records.activities,
+    },
+  };
+}
+
+export function createActivityExport(state, extensionVersion, exportedAt = new Date().toISOString()) {
+  const raw = asObject(state);
+  if (!raw || raw.schemaVersion !== 1 || typeof extensionVersion !== "string" || extensionVersion.length > 64) {
+    return { ok: false, reason: "state" };
+  }
+  const records = cleanExtensionRecords(raw.sessions, raw.activities);
+  if (!records.ok) return records;
+  return validateActivityExport({
+    application: EXPORT_APPLICATION,
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    exportedAt,
+    extensionVersion,
+    sessions: records.sessions,
+    activities: records.activities,
+  });
 }
 
 export function validateActivityEvent(input) {
@@ -135,6 +259,7 @@ function youtubeId(value) {
 export function mapExtensionState(state) {
   const raw = asObject(state);
   if (!raw || !Array.isArray(raw.activities)) return { ok: false, reason: "activities", events: [], skipped: 0 };
+  if (raw.activities.length > MAX_EXPORT_RECORDS) return { ok: false, reason: "too-many", events: [], skipped: 0 };
 
   const events = [];
   let skipped = 0;
@@ -172,7 +297,7 @@ export function mapExtensionState(state) {
       platform: "youtube",
       contentType,
       contentId: row.contentId,
-      title: contentType === "shorts" ? `Short ${row.contentId}` : `Video ${row.contentId}`,
+      title: contentType === "shorts" ? "Shorts video" : "Long-form video",
       channel: "",
       category: "other",
       durationSeconds,

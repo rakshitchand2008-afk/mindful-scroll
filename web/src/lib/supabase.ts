@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 let client: SupabaseClient | null = null
 
 export function keyLooksLikeServiceRole(key: string): boolean {
+  if (key.startsWith('sb_secret_')) return true
   const parts = key.split('.')
   if (parts.length < 2) return false
   try {

@@ -57,7 +57,7 @@ test("maps extension activities without inventing titles from metadata", () => {
   assert.equal(mapped.ok, true);
   assert.equal(mapped.events.length, 1);
   assert.equal(mapped.skipped, 1);
-  assert.equal(mapped.events[0].title, "Short abcdefghijk");
+  assert.equal(mapped.events[0].title, "Shorts video");
   assert.equal(mapped.events[0].category, "other");
   assert.equal(mapped.events[0].durationSeconds, 12);
   assert.match(mapped.events[0].classification.explanation, /does not include a title/);

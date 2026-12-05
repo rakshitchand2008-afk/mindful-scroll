@@ -23,7 +23,9 @@ export const MSG = {
   TICK: "mindful-tick",
   PAUSE: "mindful-pause",
   SET_BLOCK_SHORTS: "mindful-set-block-shorts",
-  GET_SNAPSHOT: "mindful-get-snapshot"
+  GET_SNAPSHOT: "mindful-get-snapshot",
+  SYNC_NOW: "mindful-sync-now",
+  CLEAR_LOCAL_ACTIVITY: "mindful-clear-local-activity"
 };
 
 const CONTENT_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -361,11 +363,11 @@ export function closeExpiredSession(state, now) {
   return closeOpenSession(state, session.lastActiveAt, now);
 }
 
-export function pruneState(state, now) {
+export function pruneState(state, now, protectedSessionIds = new Set()) {
   const cutoff = now - RETENTION_MS;
   const removed = new Set();
   state.sessions = state.sessions.filter((session) => {
-    if (session.endedAt != null && session.endedAt < cutoff) {
+    if (session.endedAt != null && session.endedAt < cutoff && !protectedSessionIds.has(session.id)) {
       removed.add(session.id);
       return false;
     }
@@ -379,23 +381,47 @@ export function pruneState(state, now) {
   }
 }
 
-export function buildSnapshot(state, now) {
-  const dayStart = startOfLocalDay(now);
-  const dayEnd = endOfLocalDay(now);
-  const sessions = state.sessions.filter((session) => session.startedAt >= dayStart && session.startedAt < dayEnd);
-  const sessionIds = new Set(sessions.map((session) => session.id));
+function summarizeDay(state, sessions, dayStart) {
+  const dayEnd = endOfLocalDay(dayStart);
+  const daySessions = sessions.filter((session) => session.startedAt >= dayStart && session.startedAt < dayEnd);
+  const sessionIds = new Set(daySessions.map((session) => session.id));
   const activities = state.activities.filter((activity) => sessionIds.has(activity.sessionId));
   const shorts = activities.filter((activity) => activity.surface === "shorts");
   const watch = activities.filter((activity) => activity.surface === "watch");
   const unique = (rows) => new Set(rows.filter((row) => row.playbackMs >= MIN_UNIQUE_PLAYBACK_MS).map((row) => row.contentId)).size;
   return {
-    activeMs: sessions.reduce((total, session) => total + session.activeMs, 0),
+    activeMs: daySessions.reduce((total, session) => total + session.activeMs, 0),
     shortsPlaybackMs: shorts.reduce((total, activity) => total + activity.playbackMs, 0),
     watchPlaybackMs: watch.reduce((total, activity) => total + activity.playbackMs, 0),
     shortsPlayed: unique(shorts),
     videosPlayed: unique(watch),
-    sessions: sessions.length,
+    sessions: daySessions.length,
     blockShorts: state.preferences.blockShorts === true
+  };
+}
+
+function localDateKey(timestamp) {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function buildSnapshot(state, now) {
+  const sessions = state.sessions;
+  const todayStart = startOfLocalDay(now);
+  const latestSession = sessions.reduce((latest, session) =>
+    !latest || session.startedAt > latest.startedAt ? session : latest, null);
+  const latestStart = latestSession ? startOfLocalDay(latestSession.startedAt) : null;
+  const today = summarizeDay(state, sessions, todayStart);
+
+  return {
+    ...today,
+    date: localDateKey(now),
+    latestRecordedDay: latestStart === null ? null : {
+      date: localDateKey(latestStart),
+      ...summarizeDay(state, sessions, latestStart)
+    }
   };
 }
 

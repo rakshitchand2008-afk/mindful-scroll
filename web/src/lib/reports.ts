@@ -2,7 +2,7 @@ import { formatDuration, localDateKey } from './dates'
 import { endOfLocalDay, startOfLocalDay } from './range'
 import { analyzeAttention } from './attention'
 import { summarize } from './metrics'
-import { CATEGORY_LABELS, type ActivityEvent, type Preferences } from './types'
+import { CATEGORY_LABELS, type ActivityEvent, type ExtensionActivity, type ExtensionSession, type Preferences } from './types'
 
 export type ReportPeriod = 'day' | 'week' | 'month'
 
@@ -12,9 +12,10 @@ export type Report = {
   start: string
   end: string
   totalSeconds: number
+  activeSeconds: number | null
   shortsSeconds: number
   longFormSeconds: number
-  productiveSeconds: number
+  productiveSeconds: number | null
   estimatedDistractionSeconds: number | null
   sessionCount: number
   shortsViewed: number
@@ -45,11 +46,33 @@ export function comparisonNote(current: number, previous: number): string {
   return `${direction} recorded time than the previous period.`
 }
 
-export function buildReport(period: ReportPeriod, events: ActivityEvent[], prefs: Preferences, now: Date): Report {
+export function buildReport(
+  period: ReportPeriod,
+  events: ActivityEvent[],
+  prefs: Preferences,
+  now: Date,
+  extensionSessions?: ExtensionSession[],
+  extensionActivities?: ExtensionActivity[],
+): Report {
   const bounds = periodBounds(period, now)
   const current = summarize(events, bounds, prefs, now)
   const previous = summarize(events, { start: bounds.previousStart, end: bounds.previousEnd }, prefs, now)
   const attention = analyzeAttention(events, bounds, prefs)
+  const isExtension = extensionSessions !== undefined && extensionActivities !== undefined
+  const selectedActivities = (extensionActivities ?? []).filter((activity) =>
+    activity.startedAt >= bounds.start.getTime() && activity.startedAt <= bounds.end.getTime())
+  const shortsPlaybackSeconds = selectedActivities
+    .filter((activity) => activity.surface === 'shorts')
+    .reduce((total, activity) => total + activity.playbackMs / 1000, 0)
+  const longFormPlaybackSeconds = selectedActivities
+    .filter((activity) => activity.surface === 'watch')
+    .reduce((total, activity) => total + activity.playbackMs / 1000, 0)
+  const playbackSeconds = shortsPlaybackSeconds + longFormPlaybackSeconds
+  const selectedSessions = (extensionSessions ?? []).filter((session) =>
+    session.startedAt >= bounds.start.getTime() && session.startedAt <= bounds.end.getTime())
+  const previousPlaybackSeconds = (extensionActivities ?? [])
+    .filter((activity) => activity.startedAt >= bounds.previousStart.getTime() && activity.startedAt <= bounds.previousEnd.getTime())
+    .reduce((total, activity) => total + activity.playbackMs / 1000, 0)
   const patterns = attention.indicators
     .filter((indicator) => indicator.observed)
     .map((indicator) => `${indicator.title}. ${indicator.summary}`)
@@ -58,18 +81,33 @@ export function buildReport(period: ReportPeriod, events: ActivityEvent[], prefs
     label: bounds.label,
     start: localDateKey(bounds.start),
     end: localDateKey(bounds.end),
-    totalSeconds: current.totalSeconds,
-    shortsSeconds: current.shortsSeconds,
-    longFormSeconds: current.longFormSeconds,
-    productiveSeconds: current.productiveSeconds,
-    estimatedDistractionSeconds: current.estimatedDistractionSeconds,
-    sessionCount: current.sessionCount,
-    shortsViewed: current.shortsViewed,
-    categories: current.byCategory.map((item) => ({ label: item.label, seconds: item.seconds })),
-    patterns: patterns.length ? patterns : ['No attention indicators were triggered for this period.'],
+    totalSeconds: isExtension ? playbackSeconds : current.totalSeconds,
+    activeSeconds: extensionSessions
+      ? selectedSessions.reduce((total, session) => total + session.activeMs / 1000, 0)
+      : null,
+    shortsSeconds: isExtension ? shortsPlaybackSeconds : current.shortsSeconds,
+    longFormSeconds: isExtension ? longFormPlaybackSeconds : current.longFormSeconds,
+    productiveSeconds: isExtension ? null : current.productiveSeconds,
+    estimatedDistractionSeconds: isExtension ? null : current.estimatedDistractionSeconds,
+    sessionCount: extensionSessions ? selectedSessions.length : current.sessionCount,
+    shortsViewed: isExtension
+      ? new Set(selectedActivities.filter((activity) => activity.surface === 'shorts' && activity.playbackMs >= 1000).map((activity) => activity.contentId)).size
+      : current.shortsViewed,
+    categories: isExtension
+      ? playbackSeconds > 0 ? [{ label: 'Unclassified', seconds: playbackSeconds }] : []
+      : current.byCategory.map((item) => ({
+          label: events.some((event) => event.source === 'extension') && item.label === CATEGORY_LABELS.other ? 'Unclassified' : item.label,
+          seconds: item.seconds,
+      })),
+    patterns: isExtension
+      ? ['Sequence-based patterns are unavailable because extension playback is aggregated by video and session.']
+      : patterns.length ? patterns : ['No attention indicators were triggered for this period.'],
     goal: prefs.intentionalGoal || 'No intentional browsing goal has been written yet.',
-    comparisonNote: comparisonNote(current.totalSeconds, previous.totalSeconds),
-    previousTotalSeconds: previous.totalSeconds,
+    comparisonNote: comparisonNote(
+      isExtension ? playbackSeconds : current.totalSeconds,
+      isExtension ? previousPlaybackSeconds : previous.totalSeconds,
+    ),
+    previousTotalSeconds: isExtension ? previousPlaybackSeconds : previous.totalSeconds,
   }
 }
 
@@ -79,20 +117,23 @@ function csvCell(value: string | number): string {
   return text
 }
 
-export function reportToCsv(report: Report, events: ActivityEvent[]): string {
+export function reportToCsv(report: Report, events: ActivityEvent[], extensionActivities?: ExtensionActivity[]): string {
   const summary = [
     ['section', 'field', 'value'],
     ['summary', 'period', report.label],
     ['summary', 'start', report.start],
     ['summary', 'end', report.end],
-    ['summary', 'recorded time', formatDuration(report.totalSeconds)],
+    ['summary', report.activeSeconds === null ? 'recorded time' : 'playback time', formatDuration(report.totalSeconds)],
     ['summary', 'shorts', formatDuration(report.shortsSeconds)],
     ['summary', 'long form', formatDuration(report.longFormSeconds)],
-    ['summary', 'productive', formatDuration(report.productiveSeconds)],
+    ['summary', 'productive', report.productiveSeconds === null ? 'not classified' : formatDuration(report.productiveSeconds)],
     ['summary', 'estimated distraction', report.estimatedDistractionSeconds == null ? 'not estimated' : formatDuration(report.estimatedDistractionSeconds)],
     ['summary', 'comparison', report.comparisonNote],
     ['summary', 'goal', report.goal],
   ]
+  if (report.activeSeconds !== null) {
+    summary.splice(5, 0, ['summary', 'active YouTube session time', formatDuration(report.activeSeconds)])
+  }
   for (const category of report.categories) {
     summary.push(['category', category.label, String(category.seconds)])
   }
@@ -102,23 +143,28 @@ export function reportToCsv(report: Report, events: ActivityEvent[]): string {
     const time = new Date(event.timestamp).getTime()
     return time >= start && time <= end
   })
-  const header = ['timestamp', 'title', 'channel', 'platform', 'format', 'category', 'seconds', 'session', 'source', 'explanation']
+  const activitiesById = new Map((extensionActivities ?? []).map((activity) => [activity.id, activity]))
+  const header = ['timestamp', 'title', 'channel', 'platform', 'format', 'category', 'seconds', 'playback_ms', 'session', 'source', 'explanation']
   const lines = [
     summary.map((row) => row.map(csvCell).join(',')).join('\n'),
     '',
     header.join(','),
-    ...rows.map((event) => [
-      event.timestamp,
-      event.title,
-      event.channel,
-      event.platform,
-      event.contentType,
-      CATEGORY_LABELS[event.category],
-      event.durationSeconds,
-      event.sessionId,
-      event.source,
-      event.classification.explanation,
-    ].map(csvCell).join(',')),
+    ...rows.map((event) => {
+      const activity = activitiesById.get(event.id)
+      return [
+        event.timestamp,
+        activity ? event.contentType === 'shorts' ? 'Shorts video' : 'Long-form video' : event.title,
+        event.channel,
+        event.platform,
+        event.contentType,
+        event.source === 'extension' ? 'Unclassified' : CATEGORY_LABELS[event.category],
+        activity ? activity.playbackMs / 1000 : event.durationSeconds,
+        activity ? activity.playbackMs : event.durationSeconds * 1000,
+        event.sessionId,
+        event.source,
+        event.classification.explanation,
+      ].map(csvCell).join(',')
+    }),
   ]
   return lines.join('\n')
 }

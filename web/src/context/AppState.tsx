@@ -1,20 +1,31 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { emailLooksValid, hashCode, hashPassword, normalizeEmail } from '../lib/auth'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { emailLooksValid, hashPassword, normalizeEmail } from '../lib/auth'
+import {
+  createPairingChallenge,
+  deleteCloudAccount,
+  loadAccountPreferences,
+  loadCloudActivity,
+  loadConnectedDevices,
+  revokeConnectedDevice,
+  saveAccountPreferences,
+  type ConnectedDevice,
+} from '../lib/cloud'
 import { importActivityPayload } from '../lib/contract'
 import { buildDemoEvents, correctCategory } from '../lib/demo-data'
 import { getSupabase, isSupabaseConfigured, supabaseConfigError } from '../lib/supabase'
-import { loadStore, readBundle, saveStore, writeBundle } from '../lib/storage'
+import { loadStore, readBundle, readGuestImportedData, saveStore, writeBundle, writeGuestImportedData } from '../lib/storage'
+import { formatDuration } from '../lib/dates'
+import { applyImportedData, mergeSyncedActivity } from '../lib/imports'
 import {
   emptyBundle,
   type Category,
-  type DataMode,
-  type DeviceRecord,
+  type ImportedActivityData,
   type Preferences,
   type Settings,
   type UserBundle,
 } from '../lib/types'
 
-export type AuthUser = { id: string; email: string; name: string }
+export type AuthUser = { id: string; email: string; name: string; isDemo?: boolean }
 
 type AppContextValue = {
   ready: boolean
@@ -22,10 +33,15 @@ type AppContextValue = {
   configError: string | null
   user: AuthUser | null
   bundle: UserBundle | null
+  cloudActivity: ImportedActivityData | null
+  cloudStatus: 'not-configured' | 'loading' | 'ready' | 'error'
+  cloudError: string | null
+  devices: ConnectedDevice[]
   notice: string | null
   clearNotice: () => void
   signUp: (input: { name: string; email: string; password: string }) => Promise<string | null>
   signIn: (input: { email: string; password: string }) => Promise<string | null>
+  startDemo: () => void
   signOut: () => Promise<void>
   resetPassword: (email: string, password?: string) => Promise<string | null>
   updatePassword: (password: string) => Promise<string | null>
@@ -33,23 +49,51 @@ type AppContextValue = {
   updateSettings: (settings: Settings) => void
   updatePreferences: (preferences: Preferences) => void
   loadDemo: () => void
+  showImportedData: () => void
   clearEvents: () => void
+  clearImportedData: () => void
   correct: (contentId: string, category: Category) => void
   setIntervention: (id: string, action: 'dismiss' | 'snooze') => void
-  createDevice: (label: string) => Promise<string>
-  revokeDevice: (id: string) => void
-  importJson: (raw: string) => string
+  refreshCloudData: () => Promise<void>
+  createDevice: (label: string) => Promise<{ pairingText: string; expiresAt: string }>
+  revokeDevice: (id: string) => Promise<string | null>
+  importJson: (raw: string, strategy: 'merge' | 'replace') => ImportResult
   deleteLocalAccount: () => Promise<string | null>
   checkDatabase: () => Promise<string>
 }
 
+export type ImportResult = {
+  ok: boolean
+  message: string
+  sessionsImported: number | null
+  activitiesImported: number | null
+  activeMs: number | null
+  playbackMs: number | null
+  coverageStart: number | null
+  coverageEnd: number | null
+  duplicatesSkipped: number
+  recordsUpdated: number
+}
+
 const AppContext = createContext<AppContextValue | null>(null)
 
-function pairingCode(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-  const bytes = new Uint8Array(8)
-  crypto.getRandomValues(bytes)
-  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('')
+function emptyImportedData(source: ImportedActivityData['source'] = 'events'): ImportedActivityData {
+  return { source, events: [], sessions: [], activities: [] }
+}
+
+function failedImport(message: string): ImportResult {
+  return {
+    ok: false,
+    message,
+    sessionsImported: null,
+    activitiesImported: null,
+    activeMs: null,
+    playbackMs: null,
+    coverageStart: null,
+    coverageEnd: null,
+    duplicatesSkipped: 0,
+    recordsUpdated: 0,
+  }
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -58,18 +102,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [bundle, setBundle] = useState<UserBundle | null>(null)
+  const [cloudActivity, setCloudActivity] = useState<ImportedActivityData | null>(null)
+  const [devices, setDevices] = useState<ConnectedDevice[]>([])
+  const [cloudStatus, setCloudStatus] = useState<'not-configured' | 'loading' | 'ready' | 'error'>('not-configured')
+  const [cloudError, setCloudError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(configError)
+  const demoSession = useRef(false)
+  const userRef = useRef<AuthUser | null>(null)
 
   function adopt(nextUser: AuthUser, nextBundle: UserBundle) {
+    userRef.current = nextUser
     setUser(nextUser)
     setBundle(nextBundle)
   }
 
-  function commit(next: UserBundle) {
+  const commit = useCallback((next: UserBundle) => {
     if (!user) return
+    if (user.isDemo) {
+      if (next.importedData) writeGuestImportedData(next.importedData)
+    } else {
+      writeBundle(user.id, next, authMode === 'local' ? user.id : undefined)
+    }
     setBundle(next)
-    writeBundle(user.id, next, authMode === 'local' ? user.id : undefined)
-  }
+  }, [authMode, user])
 
   useEffect(() => {
     const supabase = getSupabase()
@@ -89,6 +144,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let ignore = false
     supabase.auth.getSession().then(({ data }) => {
       if (ignore) return
+      if (demoSession.current) {
+        setReady(true)
+        return
+      }
       const sessionUser = data.session?.user
       if (sessionUser) {
         const name = String(sessionUser.user_metadata?.display_name || '')
@@ -101,8 +160,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setReady(true)
     })
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (demoSession.current) return
       const sessionUser = session?.user
       if (!sessionUser) {
+        userRef.current = null
         setUser(null)
         setBundle(null)
         return
@@ -120,15 +181,89 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const refreshCloudData = useCallback(async () => {
+    const supabase = getSupabase()
+    if (!supabase || !user || user.isDemo) {
+      setCloudActivity(null)
+      setDevices([])
+      setCloudStatus('not-configured')
+      setCloudError(null)
+      return
+    }
+    setCloudStatus('loading')
+    setCloudError(null)
+    try {
+      const [activity, connectedDevices, accountPreferences] = await Promise.all([
+        loadCloudActivity(supabase),
+        loadConnectedDevices(supabase),
+        loadAccountPreferences(supabase, user.id),
+      ])
+      if (userRef.current?.id !== user.id || userRef.current.isDemo) return
+      setCloudActivity(activity)
+      setDevices(connectedDevices)
+      setCloudStatus('ready')
+      setBundle((current) => {
+        if (!current || userRef.current?.id !== user.id) return current
+        const oldImported = current.importedData ?? emptyImportedData()
+        const merged = mergeSyncedActivity(oldImported, activity)
+        const hasRemoteRecords = activity.sessions.length > 0 || activity.activities.length > 0
+        return {
+          ...current,
+          preferences: accountPreferences?.preferences ?? current.preferences,
+          settings: accountPreferences
+            ? { ...current.settings, ...accountPreferences.settings }
+            : current.settings,
+          importedData: merged,
+          events: current.dataMode === 'demo'
+            ? current.events
+            : current.dataMode === 'imported' || (current.dataMode === 'empty' && hasRemoteRecords)
+              ? merged.events
+              : current.events,
+          dataMode: current.dataMode === 'empty' && hasRemoteRecords ? 'imported' : current.dataMode,
+        }
+      })
+    } catch (error) {
+      if (userRef.current?.id !== user.id || userRef.current.isDemo) return
+      setCloudStatus('error')
+      setCloudError(error instanceof Error ? error.message : String(error))
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!user || user.isDemo || !getSupabase()) {
+      setCloudActivity(null)
+      setDevices([])
+      setCloudStatus('not-configured')
+      setCloudError(null)
+      return
+    }
+    let active = true
+    const refresh = async () => {
+      if (!active) return
+      await refreshCloudData()
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 30_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [refreshCloudData, user])
+
   const value = useMemo<AppContextValue>(() => ({
     ready,
     authMode,
     configError,
     user,
     bundle,
+    cloudActivity,
+    cloudStatus,
+    cloudError,
+    devices,
     notice,
     clearNotice: () => setNotice(null),
     async signUp({ name, email, password }) {
+      demoSession.current = false
       const cleanName = name.trim()
       const cleanEmail = normalizeEmail(email)
       if (cleanName.length < 1 || cleanName.length > 80) return 'Enter a name.'
@@ -168,6 +303,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return null
     },
     async signIn({ email, password }) {
+      demoSession.current = false
       const cleanEmail = normalizeEmail(email)
       if (!emailLooksValid(cleanEmail) || password.length < 8) return 'Email or password is not valid.'
       const supabase = getSupabase()
@@ -186,12 +322,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       adopt({ id: existing.id, email: existing.email, name: existing.name }, readBundle(store, existing.id, existing.name))
       return null
     },
+    startDemo() {
+      demoSession.current = true
+      const name = 'Demo visitor'
+      const demoEvents = buildDemoEvents(new Date())
+      const next = {
+        ...emptyBundle(name),
+        events: demoEvents,
+        demoEvents,
+        importedData: readGuestImportedData(),
+        dataMode: 'demo' as const,
+      }
+      adopt({ id: `demo-${crypto.randomUUID()}`, email: '', name, isDemo: true }, next)
+    },
     async signOut() {
-      const supabase = getSupabase()
-      if (supabase) await supabase.auth.signOut()
-      const store = loadStore()
-      store.sessionUserId = null
-      saveStore(store)
+      if (!user?.isDemo) {
+        const supabase = getSupabase()
+        if (supabase) await supabase.auth.signOut()
+        const store = loadStore()
+        store.sessionUserId = null
+        saveStore(store)
+      }
+      userRef.current = null
       setUser(null)
       setBundle(null)
     },
@@ -215,6 +367,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     async updatePassword(password) {
       if (password.length < 8) return 'Use at least 8 characters.'
+      if (user?.isDemo) return 'Demo workspaces do not have an account password.'
       const supabase = getSupabase()
       if (supabase) {
         const { error } = await supabase.auth.updateUser({ password })
@@ -244,29 +397,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
           saveStore(store)
         }
       }
-      setUser({ ...user, name: cleanName })
-      commit({ ...bundle, settings: { ...bundle.settings, displayName: cleanName } })
+      adopt({ ...user, name: cleanName }, { ...bundle, settings: { ...bundle.settings, displayName: cleanName } })
       return null
     },
     updateSettings(settings) {
       if (!bundle) return
       commit({ ...bundle, settings })
+      if (user && !user.isDemo && authMode === 'supabase') {
+        const supabase = getSupabase()
+        if (supabase) void saveAccountPreferences(supabase, user.id, bundle.preferences, settings)
+          .catch((error: unknown) => setNotice(`Settings saved locally, but cloud sync failed: ${error instanceof Error ? error.message : String(error)}`))
+      }
     },
     updatePreferences(preferences) {
       if (!bundle) return
       commit({ ...bundle, preferences })
+      if (user && !user.isDemo && authMode === 'supabase') {
+        const supabase = getSupabase()
+        if (supabase) void saveAccountPreferences(supabase, user.id, preferences, bundle.settings)
+          .catch((error: unknown) => setNotice(`Preferences saved locally, but cloud sync failed: ${error instanceof Error ? error.message : String(error)}`))
+      }
     },
     loadDemo() {
       if (!bundle) return
-      commit({ ...bundle, events: buildDemoEvents(new Date()), dataMode: 'demo' })
+      const importedData = bundle.importedData ?? (bundle.dataMode === 'imported'
+        ? { source: 'events' as const, events: bundle.events, sessions: [], activities: [] }
+        : null)
+      const demoEvents = bundle.demoEvents ?? buildDemoEvents(new Date())
+      commit({ ...bundle, importedData, events: demoEvents, demoEvents, dataMode: 'demo' })
+    },
+    showImportedData() {
+      if (!bundle?.importedData) return
+      commit({ ...bundle, events: bundle.importedData.events, dataMode: 'imported' })
     },
     clearEvents() {
       if (!bundle) return
-      commit({ ...bundle, events: [], dataMode: 'empty', interventionOverrides: [] })
+      if (bundle.dataMode === 'imported') {
+        commit({ ...bundle, events: [], importedData: emptyImportedData(), dataMode: 'empty', interventionOverrides: [] })
+        return
+      }
+      commit({
+        ...bundle,
+        events: [],
+        demoEvents: bundle.dataMode === 'demo' ? [] : bundle.demoEvents,
+        dataMode: 'empty',
+        interventionOverrides: [],
+      })
+    },
+    clearImportedData() {
+      if (!bundle) return
+      const showingImported = bundle.dataMode === 'imported'
+      commit({
+        ...bundle,
+        events: showingImported ? [] : bundle.events,
+        importedData: emptyImportedData(),
+        dataMode: showingImported ? 'empty' : bundle.dataMode,
+      })
     },
     correct(contentId, category) {
       if (!bundle) return
-      commit({ ...bundle, events: correctCategory(bundle.events, contentId, category) })
+      const importedData = bundle.dataMode === 'imported' && bundle.importedData
+        ? { ...bundle.importedData, events: correctCategory(bundle.importedData.events, contentId, category) }
+        : bundle.importedData
+      commit({ ...bundle, events: correctCategory(bundle.events, contentId, category), importedData })
     },
     setIntervention(id, action) {
       if (!bundle) return
@@ -279,67 +472,122 @@ export function AppProvider({ children }: { children: ReactNode }) {
         interventionOverrides: [...others, { id, status: action === 'snooze' ? 'snoozed' : 'dismissed', snoozeUntil }],
       })
     },
+    refreshCloudData,
     async createDevice(label) {
-      if (!bundle) return ''
-      const code = pairingCode()
-      const device: DeviceRecord = {
-        id: crypto.randomUUID(),
-        label: label.trim() || 'This browser',
-        createdAt: new Date().toISOString(),
-        codeHash: await hashCode(code),
-        status: 'pending',
-        note: 'No extension has redeemed this code. The current extension does not call the web app.',
+      if (!user || user.isDemo) throw new Error('Sign in with a Supabase account to connect the extension.')
+      const supabase = getSupabase()
+      if (!supabase) throw new Error('Configure Supabase before pairing an extension.')
+      return createPairingChallenge(supabase, label.trim() || 'Chrome extension', window.location.origin)
+    },
+    async revokeDevice(id) {
+      if (!user || user.isDemo) return 'Sign in with your account to manage connected devices.'
+      const supabase = getSupabase()
+      if (!supabase) return 'Supabase is not configured.'
+      try {
+        await revokeConnectedDevice(supabase, id)
+        await refreshCloudData()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
       }
-      commit({ ...bundle, devices: [device, ...bundle.devices] })
-      return code
     },
-    revokeDevice(id) {
-      if (!bundle) return
-      commit({
-        ...bundle,
-        devices: bundle.devices.map((device) => device.id === id ? { ...device, status: 'revoked', note: 'Revoked in this browser. Nothing was connected.' } : device),
-      })
-    },
-    importJson(raw) {
-      if (!bundle) return 'Sign in first.'
+    importJson(raw, strategy) {
+      if (!bundle) return failedImport('Sign in first.')
+      if (new TextEncoder().encode(raw).byteLength > 1024 * 1024) {
+        return failedImport('This JSON payload is larger than the 1 MB import limit.')
+      }
       let parsed: unknown
       try {
         parsed = JSON.parse(raw)
       } catch {
-        return 'That text is not JSON.'
+        return failedImport('That text is not JSON.')
       }
       const result = importActivityPayload(parsed)
-      if (!result.ok) return `Nothing was imported (${result.reason}).`
-      const mode: DataMode = 'imported'
-      commit({ ...bundle, events: result.events, dataMode: mode })
-      return `Imported ${result.events.length} records. Skipped ${result.skipped}. Source labelled import. Origin: ${result.origin}.`
+      if (!result.ok) return failedImport(`Nothing was imported (${result.reason}).`)
+
+      const oldData = bundle.importedData ?? (bundle.dataMode === 'imported'
+        ? { source: 'events', events: bundle.events, sessions: [], activities: [] }
+        : emptyImportedData())
+      const incomingData: ImportedActivityData = {
+        source: result.origin === 'extension-export' ? 'extension' : 'events',
+        events: result.events,
+        sessions: result.extensionData?.sessions ?? [],
+        activities: result.extensionData?.activities ?? [],
+      }
+      const applied = applyImportedData(oldData, incomingData, strategy)
+      const nextImported = applied.data
+      const demoEvents = bundle.demoEvents ?? (bundle.dataMode === 'demo' ? bundle.events : null)
+      const timestamps = [
+        ...nextImported.sessions.flatMap((session) => [session.startedAt, session.endedAt ?? session.lastActiveAt]),
+        ...nextImported.activities.flatMap((activity) => [activity.startedAt, activity.endedAt ?? activity.updatedAt]),
+      ].sort((a, b) => a - b)
+      const activeMs = nextImported.sessions.reduce((total, session) => total + session.activeMs, 0)
+      const playbackMs = nextImported.activities.reduce((total, activity) => total + activity.playbackMs, 0)
+      const duplicatesSkipped = applied.skipped
+      const recordsUpdated = applied.updated.events + applied.updated.sessions + applied.updated.activities
+      const recordCounts = result.origin === 'extension-export'
+        ? `Payload contains ${incomingData.sessions.length} sessions and ${incomingData.activities.length} activity records. Added ${applied.added.sessions} sessions and ${applied.added.activities} activity records.`
+        : `Processed ${applied.added.events} activity records.`
+      const measurementSummary = result.origin === 'extension-export'
+        ? ` Imported dataset now has ${nextImported.sessions.length} sessions and ${nextImported.activities.length} activity records; ${formatDuration(activeMs / 1000)} active session time and ${formatDuration(playbackMs / 1000)} playback.`
+          + (timestamps.length ? ` Coverage: ${new Date(timestamps[0]).toLocaleDateString()}–${new Date(timestamps[timestamps.length - 1]).toLocaleDateString()}.` : '')
+        : ''
+      try {
+        commit({
+          ...bundle,
+          events: nextImported.events,
+          demoEvents,
+          importedData: nextImported,
+          dataMode: 'imported',
+        })
+      } catch (error) {
+        return failedImport(`Could not save imported activity locally: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return {
+        ok: true,
+        message: `${recordCounts} ${duplicatesSkipped} unchanged duplicates skipped; ${recordsUpdated} existing records updated; ${result.skipped} invalid records skipped.${measurementSummary} Data is stored locally in this dashboard; JSON import is not a live extension connection.`,
+        sessionsImported: result.origin === 'extension-export' ? incomingData.sessions.length : null,
+        activitiesImported: result.origin === 'extension-export' ? incomingData.activities.length : null,
+        activeMs: result.origin === 'extension-export' ? activeMs : null,
+        playbackMs: result.origin === 'extension-export' ? playbackMs : null,
+        coverageStart: timestamps[0] ?? null,
+        coverageEnd: timestamps[timestamps.length - 1] ?? null,
+        duplicatesSkipped,
+        recordsUpdated,
+      }
     },
     async deleteLocalAccount() {
       if (!user) return 'Sign in first.'
-      const supabase = getSupabase()
-      if (supabase) {
-        const tables = ['activity_events', 'browsing_sessions', 'content_items', 'attention_insights', 'interventions', 'daily_summaries', 'extension_devices', 'user_preferences', 'profiles']
-        const failures: string[] = []
-        for (const table of tables) {
-          const { error } = await supabase.from(table).delete().eq(table === 'profiles' ? 'id' : 'user_id', user.id)
-          if (error) failures.push(`${table}: ${error.message}`)
-        }
-        await supabase.auth.signOut()
-        const store = loadStore()
-        delete store.bundles[user.id]
-        saveStore(store)
+      if (user.isDemo) {
+        userRef.current = null
         setUser(null)
         setBundle(null)
-        if (failures.length) {
-          return `Local records for this login were removed. The server delete did not fully succeed (${failures[0]}). The auth user remains until it is removed in the Supabase dashboard. A service-role key is not used here.`
+        return null
+      }
+      const supabase = getSupabase()
+      if (supabase) {
+        try {
+          await deleteCloudAccount(supabase)
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error)
         }
-        return 'Rows visible to this login were deleted where the tables exist. The auth user remains until it is removed in the Supabase dashboard.'
+        const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' })
+        const store = loadStore()
+        delete store.bundles[user.id]
+        store.users = store.users.filter((item) => item.id !== user.id)
+        saveStore(store)
+        userRef.current = null
+        setUser(null)
+        setBundle(null)
+        setDevices([])
+        return signOutError ? `The cloud account and its records were deleted, but this browser session could not be cleared: ${signOutError.message}` : null
       }
       const store = loadStore()
       store.users = store.users.filter((item) => item.id !== user.id)
       delete store.bundles[user.id]
       store.sessionUserId = null
       saveStore(store)
+      userRef.current = null
       setUser(null)
       setBundle(null)
       return null
@@ -349,9 +597,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!supabase) return 'Supabase is not configured. Accounts and activity in this session stay in this browser.'
       const { error } = await supabase.from('profiles').select('id').limit(1)
       if (error) return `Profiles could not be read: ${error.message}`
-      return 'The profiles query succeeded under the signed-in session. An empty result is normal before the migration creates your row. Extension ingest has not been run from here.'
+      return 'The profiles query succeeded under the signed-in session. An empty result is normal before the migration creates your row. This check does not verify that extension pairing or sync functions have been deployed.'
     },
-  }), [authMode, bundle, configError, notice, ready, user])
+  }), [authMode, bundle, cloudActivity, cloudError, cloudStatus, commit, configError, devices, notice, ready, refreshCloudData, user])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }
