@@ -5,25 +5,71 @@
   <style>
     body {
       font-family: Arial, sans-serif;
-      padding: 10px;
-      width: 250px;
+      padding: 12px;
+      width: 320px;
+      margin: 0;
+      color: #1a1a1a;
     }
     h2 {
-      margin-top: 0;
+      margin: 0 0 8px;
       font-size: 18px;
     }
-    p {
-      margin: 5px 0;
+    .metric {
+      margin: 0 0 10px;
+    }
+    .metric strong {
+      display: block;
+      font-size: 16px;
+    }
+    .hint {
+      margin: 2px 0 0;
+      color: #555;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    label {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+    .footer {
+      margin: 12px 0 0;
+      color: #555;
+      font-size: 12px;
+      line-height: 1.35;
     }
   </style>
 </head>
 <body>
-  <h2>Mindful Scroll Stats</h2>
-  <p id="watchTime">Loading...</p>
-  <p id="scrollDistance">Loading...</p>
-
-  <!-- Link to popup.js -->
-  <script src="popup.js"></script>
+  <h2>Mindful Scroll</h2>
+  <p id="status" class="hint">Loading local stats…</p>
+  <div class="metric">
+    <strong id="active">—</strong>
+    <p class="hint">Active on YouTube. The tab was visible and focused while a video was playing or you were using the page. This does not measure attention.</p>
+  </div>
+  <div class="metric">
+    <strong id="shorts">—</strong>
+    <p class="hint">Shorts playing. Main Shorts player only, excluding ads and seeks.</p>
+  </div>
+  <div class="metric">
+    <strong id="watch">—</strong>
+    <p class="hint">Videos playing. Main /watch player only, excluding ads and seeks.</p>
+  </div>
+  <div class="metric">
+    <strong id="counts">—</strong>
+    <p class="hint">Unique ids with at least one second of playback today. Repeats of the same video stay on one count.</p>
+  </div>
+  <div class="metric">
+    <strong id="sessions">—</strong>
+    <p class="hint">Sessions started today. A session ends after 60 seconds hidden, unfocused, or paused with no input. That gap is not added to the times above.</p>
+  </div>
+  <label>
+    <input id="blockShorts" type="checkbox">
+    <span>Hide Shorts shelves. Recommendation cards can be hidden. The Shorts player stays usable. Off until you turn it on.</span>
+  </label>
+  <p class="footer">Stored on this device only. Video titles, thumbnails, and account details are not stored.</p>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>
-
