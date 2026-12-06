@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell'
 import { useApp } from './context/AppState'
 import {
   AccessPage,
+  AuthCallbackPage,
   AttentionPage,
   ContentPage,
   InsightsLayout,
@@ -29,6 +30,7 @@ export default function App() {
       <Route path="/" element={<Navigate to={entry} replace />} />
       <Route path="/login" element={hasWorkspace ? <Navigate to="/app" replace /> : <AccessPage mode="login" />} />
       <Route path="/signup" element={hasWorkspace ? <Navigate to="/app" replace /> : <AccessPage mode="signup" />} />
+      <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route path="/reset" element={<ResetPage />} />
       <Route path="/app" element={hasWorkspace ? <AppShell /> : <Navigate to="/login" replace />}>
         <Route index element={<OverviewPage />} />

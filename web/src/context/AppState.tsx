@@ -1,5 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { emailLooksValid, hashPassword, normalizeEmail } from '../lib/auth'
+import {
+  authCallbackUrl,
+  clearPasswordRecoverySession,
+  emailLooksValid,
+  hashPassword,
+  normalizeEmail,
+} from '../lib/auth'
 import {
   createPairingChallenge,
   deleteCloudAccount,
@@ -42,7 +48,7 @@ type AppContextValue = {
   signUp: (input: { name: string; email: string; password: string }) => Promise<string | null>
   signIn: (input: { email: string; password: string }) => Promise<string | null>
   startDemo: () => void
-  signOut: () => Promise<void>
+  signOut: () => Promise<string | null>
   resetPassword: (email: string, password?: string) => Promise<string | null>
   updatePassword: (password: string) => Promise<string | null>
   updateProfile: (name: string) => Promise<string | null>
@@ -142,30 +148,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     let ignore = false
-    supabase.auth.getSession().then(({ data }) => {
-      if (ignore) return
+    let authEventVersion = 0
+    const adoptSession = (session: Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session']) => {
+      authEventVersion += 1
       if (demoSession.current) {
         setReady(true)
         return
       }
-      const sessionUser = data.session?.user
-      if (sessionUser) {
-        const name = String(sessionUser.user_metadata?.display_name || '')
-        const store = loadStore()
-        adopt(
-          { id: sessionUser.id, email: sessionUser.email || '', name },
-          readBundle(store, sessionUser.id, name),
-        )
-      }
-      setReady(true)
-    })
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (demoSession.current) return
       const sessionUser = session?.user
       if (!sessionUser) {
         userRef.current = null
         setUser(null)
         setBundle(null)
+        setReady(true)
         return
       }
       const name = String(sessionUser.user_metadata?.display_name || '')
@@ -174,6 +169,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
         { id: sessionUser.id, email: sessionUser.email || '', name },
         readBundle(store, sessionUser.id, name),
       )
+      setReady(true)
+    }
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (ignore) return
+      adoptSession(session)
+    })
+    void supabase.auth.getSession().then(({ data: sessionData, error }) => {
+      if (ignore) return
+      if (authEventVersion === 0) adoptSession(sessionData.session)
+      if (error) setNotice(`Could not restore your sign-in session: ${error.message}`)
+      setReady(true)
+    }).catch((error: unknown) => {
+      if (ignore) return
+      setNotice(`Could not restore your sign-in session: ${error instanceof Error ? error.message : String(error)}`)
+      setReady(true)
     })
     return () => {
       ignore = true
@@ -271,19 +281,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (password.length < 8) return 'Use at least 8 characters.'
       const supabase = getSupabase()
       if (supabase) {
-        const { data, error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: { data: { display_name: cleanName }, emailRedirectTo: `${window.location.origin}/login` },
-        })
-        if (error) return error.message
-        if (!data.session || !data.user) {
-          return 'Account created. Confirm the email in your inbox, then sign in. Supabase may require confirmation before a session starts.'
+        try {
+          const { data, error } = await supabase.auth.signUp({
+            email: cleanEmail,
+            password,
+            options: {
+              data: { display_name: cleanName },
+              emailRedirectTo: authCallbackUrl(window.location.origin),
+            },
+          })
+          if (error) return error.message
+          if (!data.session || !data.user) {
+            return 'Account created. Confirm the email in your inbox, then sign in. Supabase may require confirmation before a session starts.'
+          }
+          const next = emptyBundle(cleanName)
+          writeBundle(data.user.id, next)
+          adopt({ id: data.user.id, email: cleanEmail, name: cleanName }, next)
+          return null
+        } catch (error) {
+          return error instanceof Error ? error.message : 'Account creation failed. Please try again.'
         }
-        const next = emptyBundle(cleanName)
-        writeBundle(data.user.id, next)
-        adopt({ id: data.user.id, email: cleanEmail, name: cleanName }, next)
-        return null
       }
       const store = loadStore()
       if (store.users.some((item) => item.email === cleanEmail)) return 'An account with that email already exists in this browser.'
@@ -308,9 +325,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!emailLooksValid(cleanEmail) || password.length < 8) return 'Email or password is not valid.'
       const supabase = getSupabase()
       if (supabase) {
-        const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password })
-        if (error) return error.message
-        return null
+        try {
+          const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password })
+          return error ? error.message : null
+        } catch (error) {
+          return error instanceof Error ? error.message : 'Sign in failed. Please try again.'
+        }
       }
       const store = loadStore()
       const existing = store.users.find((item) => item.email === cleanEmail)
@@ -338,7 +358,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async signOut() {
       if (!user?.isDemo) {
         const supabase = getSupabase()
-        if (supabase) await supabase.auth.signOut()
+        if (supabase) {
+          try {
+            const { error } = await supabase.auth.signOut()
+            if (error) {
+              setNotice(`Could not sign out: ${error.message}`)
+              return error.message
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : 'Could not sign out. Please try again.'
+            setNotice(message)
+            return message
+          }
+        }
         const store = loadStore()
         store.sessionUserId = null
         saveStore(store)
@@ -346,16 +378,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       userRef.current = null
       setUser(null)
       setBundle(null)
+      clearPasswordRecoverySession()
+      return null
     },
     async resetPassword(email, password) {
       const cleanEmail = normalizeEmail(email)
       if (!emailLooksValid(cleanEmail)) return 'Enter a valid email address.'
       const supabase = getSupabase()
       if (supabase) {
-        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-          redirectTo: `${window.location.origin}/reset`,
-        })
-        return error ? error.message : 'If Supabase accepts that address, a reset message is on its way.'
+        try {
+          const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+            redirectTo: authCallbackUrl(window.location.origin, 'reset'),
+          })
+          return error ? error.message : 'If Supabase accepts that address, a reset message is on its way.'
+        } catch (error) {
+          return error instanceof Error ? error.message : 'Could not request a reset link. Please try again.'
+        }
       }
       if (!password || password.length < 8) return 'Enter a new password of at least 8 characters.'
       const store = loadStore()
@@ -370,8 +408,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (user?.isDemo) return 'Demo workspaces do not have an account password.'
       const supabase = getSupabase()
       if (supabase) {
-        const { error } = await supabase.auth.updateUser({ password })
-        return error ? error.message : null
+        try {
+          const { error } = await supabase.auth.updateUser({ password })
+          return error ? error.message : null
+        } catch (error) {
+          return error instanceof Error ? error.message : 'Password update failed. Please try again.'
+        }
       }
       if (!user) return 'Sign in first.'
       const store = loadStore()

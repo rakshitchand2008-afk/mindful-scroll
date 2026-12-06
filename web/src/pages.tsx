@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Activity,
   ArrowRight,
@@ -25,10 +25,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { DateFilter } from './components/DateFilter'
 import { Banner, Button, Card, controlClass, Field, JournalTitle, Logo, PageHeader } from './components/ui'
 import { useApp, useBundle, type ImportResult } from './context/AppState'
+import {
+  clearPasswordRecoverySession,
+  hasPasswordRecoveryMarker,
+  initialAuthCallbackUrl,
+  isPasswordRecoverySession,
+  markPasswordRecoverySession,
+} from './lib/auth'
+import { resolveAuthCallback, type AuthCallbackClient } from './lib/auth-callback'
 import { analyzeAttention } from './lib/attention'
 import { formatDay, formatDuration, formatPercent, localDateKey } from './lib/dates'
 import { summarizeExtensionData } from './lib/extension-metrics'
@@ -36,6 +44,7 @@ import { buildInterventions } from './lib/interventions'
 import { summarize } from './lib/metrics'
 import { rangeBounds } from './lib/range'
 import { buildReport, downloadText, reportToCsv, type ReportPeriod } from './lib/reports'
+import { getSupabase } from './lib/supabase'
 import {
   CATEGORIES,
   CATEGORY_LABELS,
@@ -222,13 +231,118 @@ export function SettingsLayout() {
   )
 }
 
+export function AuthCallbackPage() {
+  const { user } = useApp()
+  const navigate = useNavigate()
+  const processing = useRef(false)
+  const [message, setMessage] = useState('Checking your secure sign-in link…')
+  const [error, setError] = useState('')
+  const [destination, setDestination] = useState<{ path: '/app' | '/reset'; userId: string } | null>(null)
+
+  useEffect(() => {
+    if (!destination || user?.id !== destination.userId) return
+    navigate(destination.path, { replace: true })
+  }, [destination, navigate, user?.id])
+
+  useEffect(() => {
+    if (processing.current) return
+    processing.current = true
+
+    async function processCallback() {
+      const callbackUrl = initialAuthCallbackUrl()
+      const supabase = getSupabase()
+      if (!callbackUrl || !supabase) {
+        window.history.replaceState(window.history.state, '', '/auth/callback')
+        setError('This sign-in link cannot be processed here. Check the app configuration, then request a new link.')
+        return
+      }
+
+      window.history.replaceState(window.history.state, '', '/auth/callback')
+      try {
+        const auth: AuthCallbackClient = {
+          getSession: async () => {
+            const { data, error: authError } = await supabase.auth.getSession()
+            return { session: data.session ? { user: { id: data.session.user.id } } : null, error: authError }
+          },
+          verifyOtp: async (input) => {
+            const { data, error: authError } = await supabase.auth.verifyOtp(input)
+            return { session: data.session ? { user: { id: data.session.user.id } } : null, error: authError }
+          },
+          exchangeCodeForSession: async (code) => {
+            const { data, error: authError } = await supabase.auth.exchangeCodeForSession(code)
+            return { session: data.session ? { user: { id: data.session.user.id } } : null, error: authError }
+          },
+          setSession: async (tokens) => {
+            const { data, error: authError } = await supabase.auth.setSession(tokens)
+            return { session: data.session ? { user: { id: data.session.user.id } } : null, error: authError }
+          },
+          getUser: async () => {
+            const { data, error: authError } = await supabase.auth.getUser()
+            return { user: data.user ? { id: data.user.id } : null, error: authError }
+          },
+        }
+        const result = await resolveAuthCallback(auth, callbackUrl)
+        if (result.kind === 'confirmed') {
+          navigate('/login', {
+            replace: true,
+            state: { authMessage: 'Email confirmed. You can now sign in.' },
+          })
+          return
+        }
+
+        if (result.recovery) {
+          if (!markPasswordRecoverySession(result.userId)) {
+            throw new Error('This browser could not save the recovery session. Enable session storage or request a new link.')
+          }
+          setMessage('Your recovery session is ready. Taking you to choose a new password…')
+          setDestination({ path: '/reset', userId: result.userId })
+        } else {
+          clearPasswordRecoverySession()
+          setMessage('Your account is verified. Opening your Mind Scroll workspace…')
+          setDestination({ path: '/app', userId: result.userId })
+        }
+      } catch {
+        setError('This sign-in link is invalid, expired, or has already been used. Request a new link and try again.')
+      }
+    }
+
+    void processCallback()
+  }, [navigate])
+
+  return (
+    <div className="journal-auth min-h-screen px-5 py-8 text-ink">
+      <div className="mx-auto max-w-md pt-12">
+        <Logo to="/login" />
+        <Card className="mt-8 p-6 sm:p-8">
+          <h1 className="font-serif text-3xl text-ink"><JournalTitle>Finishing your sign-in</JournalTitle></h1>
+          <p className="mt-3 text-sm leading-6 text-muted">{error ? 'We could not verify this link.' : message}</p>
+          {error ? <div className="mt-4"><Banner tone="warn">{error}</Banner></div> : null}
+          <div className="mt-6 flex flex-col gap-3">
+            {error ? (
+              <>
+                <Link className="text-center text-sm text-accent hover:text-ink" to="/reset">Request a new password reset link</Link>
+                <Link className="text-center text-sm text-accent hover:text-ink" to="/login">Back to sign in</Link>
+              </>
+            ) : null}
+          </div>
+        </Card>
+      </div>
+    </div>
+  )
+}
+
 export function AccessPage({ mode }: { mode: 'login' | 'signup' }) {
   const { authMode, configError, signIn, signUp, startDemo } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [feedback, setFeedback] = useState('')
+  const initialMessage = location.state && typeof location.state === 'object'
+    && 'authMessage' in location.state && typeof location.state.authMessage === 'string'
+    ? location.state.authMessage
+    : ''
+  const [feedback, setFeedback] = useState(initialMessage)
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -325,26 +439,42 @@ export function AccessPage({ mode }: { mode: 'login' | 'signup' }) {
 }
 
 export function ResetPage() {
-  const { authMode, user, resetPassword, updatePassword } = useApp()
+  const { ready, authMode, user, resetPassword, updatePassword, signOut } = useApp()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
+  const recoveryMarker = hasPasswordRecoveryMarker()
+  const recoveryAuthorized = Boolean(user && isPasswordRecoverySession(user.id))
+  const canUpdatePassword = authMode === 'local' ? Boolean(user) : recoveryAuthorized
+  const awaitingSession = authMode === 'supabase' && recoveryMarker && !user && !ready
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setFeedback('')
-    if (user) {
+    if (canUpdatePassword) {
       const error = await updatePassword(password)
       setBusy(false)
       if (error) {
         setFeedback(error)
         return
       }
-      setFeedback('Password updated.')
-      navigate('/app')
+      clearPasswordRecoverySession()
+      if (authMode === 'supabase') {
+        const signOutError = await signOut()
+        if (signOutError) {
+          setFeedback(`Password updated, but sign-out failed: ${signOutError}`)
+          return
+        }
+        navigate('/login', {
+          replace: true,
+          state: { authMessage: 'Password updated. Sign in with your new password.' },
+        })
+      } else {
+        setFeedback('Password updated.')
+      }
       return
     }
     const message = await resetPassword(email)
@@ -359,28 +489,37 @@ export function ResetPage() {
         <Card className="mt-8 p-6 sm:p-8">
           <h1 className="font-serif text-3xl text-ink"><JournalTitle>{user ? 'Choose a new password' : 'Reset your password'}</JournalTitle></h1>
           <p className="mt-2 text-sm leading-6 text-muted">
-            {user
+            {canUpdatePassword
               ? 'Enter a new password for your account.'
               : authMode === 'supabase'
                 ? 'We will send a secure password reset link if the address is registered.'
                 : 'Local accounts can only be reset in this browser.'}
           </p>
           {feedback ? <div className="mt-4"><Banner>{feedback}</Banner></div> : null}
-          <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)}>
-            {user ? (
-              <Field label="New password" hint="Use at least 8 characters.">
-                <input autoComplete="new-password" className={controlClass} minLength={8} required type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
-              </Field>
-            ) : (
-              <>
-                <Field label="Email">
-                  <input autoComplete="email" className={controlClass} required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          {awaitingSession ? (
+            <p className="mt-6 text-sm text-muted">Restoring the password recovery session…</p>
+          ) : authMode === 'supabase' && user && !recoveryAuthorized ? (
+            <div className="mt-6 space-y-3">
+              <Banner tone="warn">A password recovery link is required here. To change a password from a signed-in account, use Account &amp; data settings.</Banner>
+              <Link className="block text-center text-sm text-accent hover:text-ink" to="/app/settings/account">Open account settings</Link>
+            </div>
+          ) : (
+            <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)}>
+              {canUpdatePassword ? (
+                <Field label="New password" hint="Use at least 8 characters.">
+                  <input autoComplete="new-password" className={controlClass} minLength={8} required type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
                 </Field>
-                {authMode === 'local' ? <Field label="New password" hint="Use at least 8 characters."><input autoComplete="new-password" className={controlClass} minLength={8} required type="password" value={password} onChange={(event) => setPassword(event.target.value)} /></Field> : null}
-              </>
-            )}
-            <Button className="w-full" disabled={busy} type="submit">{busy ? 'Please wait…' : user || authMode === 'local' ? 'Update password' : 'Send reset link'}</Button>
-          </form>
+              ) : (
+                <>
+                  <Field label="Email">
+                    <input autoComplete="email" className={controlClass} required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+                  </Field>
+                  {authMode === 'local' ? <Field label="New password" hint="Use at least 8 characters."><input autoComplete="new-password" className={controlClass} minLength={8} required type="password" value={password} onChange={(event) => setPassword(event.target.value)} /></Field> : null}
+                </>
+              )}
+              <Button className="w-full" disabled={busy} type="submit">{busy ? 'Please wait…' : canUpdatePassword || authMode === 'local' ? 'Update password' : 'Send reset link'}</Button>
+            </form>
+          )}
           <div className="mt-5 text-center text-sm"><Link className="text-accent hover:text-ink" to="/login">Back to sign in</Link></div>
         </Card>
       </div>
