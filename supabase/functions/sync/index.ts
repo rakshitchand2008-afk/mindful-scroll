@@ -1,10 +1,10 @@
 import { validateActivityExport } from '../../../shared/activity-contract.js'
+import { toSyncSqlPayload } from '../../../shared/sync-payload.js'
 import {
   createAdminClient,
   getSupabaseCredentials,
   handleOptions,
   jsonResponse,
-  randomHex,
   requestJson,
   sha256,
 } from '../_shared/http.ts'
@@ -15,18 +15,27 @@ type ExportPayload = {
   activities: Array<Record<string, unknown>>
 }
 
+async function shaPayload(payload: Record<string, unknown>, rotationId: string): Promise<string> {
+  const stable = JSON.stringify({
+    rotationId,
+    sessions: payload.sessions,
+    activities: payload.activities,
+  })
+  return sha256(stable)
+}
+
 async function findCredential(admin: ReturnType<typeof createAdminClient>, tokenHash: string) {
   const active = await admin.from('extension_device_credentials')
-    .select('device_id, token_hash, previous_token_hash, previous_valid_until')
+    .select('device_id, token_hash, previous_token_hash, previous_valid_until, pending_valid_until')
     .eq('token_hash', tokenHash)
     .maybeSingle()
   if (active.error) throw new Error('credential_lookup_failed')
   if (active.data) return active.data
 
   const previous = await admin.from('extension_device_credentials')
-    .select('device_id, token_hash, previous_token_hash, previous_valid_until')
+    .select('device_id, token_hash, previous_token_hash, previous_valid_until, pending_valid_until')
     .eq('previous_token_hash', tokenHash)
-    .gt('previous_valid_until', new Date().toISOString())
+    .gt('pending_valid_until', new Date().toISOString())
     .maybeSingle()
   if (previous.error) throw new Error('credential_lookup_failed')
   return previous.data
@@ -41,7 +50,6 @@ Deno.serve(async (request) => {
     const admin = createAdminClient(url, serviceKey)
     const token = request.headers.get('authorization')?.match(/^Bearer\s+([0-9a-f]{64})$/i)?.[1]
     if (!token) return jsonResponse({ error: 'device_authentication_required' }, 401)
-
     const credential = await findCredential(admin, await sha256(token.toLowerCase()))
     if (!credential) return jsonResponse({ error: 'device_authentication_failed' }, 401)
     const { data: device, error: deviceError } = await admin.from('extension_devices')
@@ -56,90 +64,57 @@ Deno.serve(async (request) => {
     const validation = validateActivityExport(body)
     if (!validation.ok) return jsonResponse({ error: 'invalid_payload', reason: validation.reason }, 400)
     const payload = validation.payload as ExportPayload
-    const sessions = payload.sessions.map((session) => ({
-      user_id: device.user_id,
-      id: session.id,
-      device_id: device.id,
-      schema_version: 1,
-      platform: 'youtube',
-      started_at: new Date(Number(session.startedAt)).toISOString(),
-      ended_at: session.endedAt === null ? null : new Date(Number(session.endedAt)).toISOString(),
-      last_active_at: new Date(Number(session.lastActiveAt)).toISOString(),
-      active_ms: session.activeMs,
-      updated_at: new Date(Number(session.updatedAt)).toISOString(),
-    }))
-    const activities = payload.activities.map((activity) => ({
-      user_id: device.user_id,
-      id: activity.id,
-      device_id: device.id,
-      session_id: activity.sessionId,
-      schema_version: 1,
-      platform: 'youtube',
-      surface: activity.surface,
-      content_id: activity.contentId,
-      playback_ms: activity.playbackMs,
-      started_at: new Date(Number(activity.startedAt)).toISOString(),
-      ended_at: activity.endedAt === null ? null : new Date(Number(activity.endedAt)).toISOString(),
-      updated_at: new Date(Number(activity.updatedAt)).toISOString(),
-    }))
-
-    if (sessions.length) {
-      const { error } = await admin.from('activity_sessions')
-        .upsert(sessions, { onConflict: 'user_id,id' })
-      if (error) {
-        console.error('session sync upsert failed', error.code)
-        return jsonResponse({ error: 'session_sync_failed', retryable: true }, 503)
-      }
+    const rawBody = body as Record<string, unknown>
+    const rotationId = typeof rawBody.rotationId === 'string' ? rawBody.rotationId : ''
+    const nextDeviceToken = typeof rawBody.nextDeviceToken === 'string' ? rawBody.nextDeviceToken : ''
+    const payloadHash = typeof rawBody.payloadHash === 'string' ? rawBody.payloadHash : ''
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rotationId)
+      || !/^[0-9a-f]{64}$/i.test(nextDeviceToken)
+      || !/^[0-9a-f]{64}$/i.test(payloadHash)) {
+      return jsonResponse({ error: 'invalid_rotation', retryable: false }, 400)
     }
-    if (activities.length) {
-      const { error } = await admin.from('activity_records')
-        .upsert(activities, { onConflict: 'user_id,id' })
-      if (error) {
-        console.error('activity sync upsert failed', error.code)
-        return jsonResponse({ error: 'activity_sync_failed', retryable: true }, 503)
-      }
+    const expectedPayloadHash = await shaPayload(payload, rotationId)
+    if (payloadHash !== expectedPayloadHash) {
+      return jsonResponse({ error: 'payload_rotation_mismatch', retryable: false }, 400)
     }
 
-    const syncedAt = new Date().toISOString()
-    const maxUpdatedAt = Math.max(
-      ...payload.sessions.map((row) => Number(row.updatedAt)),
-      ...payload.activities.map((row) => Number(row.updatedAt)),
-      0,
-    )
-    const { error: deviceUpdateError } = await admin.from('extension_devices')
-      .update({ extension_version: payload.extensionVersion, last_seen_at: syncedAt })
-      .eq('id', device.id)
-      .is('revoked_at', null)
-    if (deviceUpdateError) {
-      console.error('device activity update failed', deviceUpdateError.code)
-      return jsonResponse({ error: 'sync_state_update_failed', retryable: true }, 503)
-    }
-    const { error: syncStateError } = await admin.from('sync_state').upsert({
-      device_id: device.id,
-      user_id: device.user_id,
-      last_successful_sync_at: syncedAt,
-      sync_cursor: maxUpdatedAt ? new Date(maxUpdatedAt).toISOString() : syncedAt,
-      updated_at: syncedAt,
+    const nextHash = await sha256(nextDeviceToken.toLowerCase())
+    const presentedHash = await sha256(token.toLowerCase())
+    const sqlPayload = toSyncSqlPayload(payload)
+    const { data: result, error: rotationError } = await admin.rpc('sync_device_activity', {
+      p_device_id: credential.device_id,
+      p_presented_hash: presentedHash,
+      p_rotation_id: rotationId,
+      p_new_hash: nextHash,
+      p_payload_hash: payloadHash,
+      p_extension_version: payload.extensionVersion,
+      p_sessions: sqlPayload.sessions,
+      p_activities: sqlPayload.activities,
     })
-    if (syncStateError) {
-      console.error('sync cursor update failed', syncStateError.code)
-      return jsonResponse({ error: 'sync_state_update_failed', retryable: true }, 503)
+    if (rotationError) {
+      console.error('atomic sync and credential rotation failed', rotationError.code)
+      return jsonResponse({ error: 'sync_commit_failed', retryable: true }, 503)
     }
-
-    const nextToken = randomHex()
-    const { data: rotated, error: rotationError } = await admin.rpc('rotate_device_credential', {
-      p_device_id: device.id,
-      p_presented_hash: await sha256(token.toLowerCase()),
-      p_new_hash: await sha256(nextToken),
-    })
-    if (rotationError) console.error('device token rotation failed', rotationError.code)
-
+    if (!result || typeof result !== 'object') {
+      return jsonResponse({ error: 'sync_commit_failed', retryable: true }, 503)
+    }
+    const status = (result as Record<string, unknown>).status
+    if (status === 'rejected') {
+      return jsonResponse({ error: 'rotation_rejected', retryable: false }, 409)
+    }
+    if (status === 'revoked') {
+      return jsonResponse({ error: 'device_revoked_or_missing' }, 401)
+    }
+    if (status !== 'rotated' && status !== 'replayed') {
+      return jsonResponse({ error: 'sync_commit_failed', retryable: true }, 503)
+    }
     return jsonResponse({
       ok: true,
-      syncedAt,
-      sessionIds: payload.sessions.map((row) => row.id),
-      activityIds: payload.activities.map((row) => row.id),
-      ...(rotated === true ? { deviceToken: nextToken } : {}),
+      rotationStatus: status,
+      syncedAt: (result as Record<string, unknown>).synced_at,
+      sessionIds: (result as Record<string, unknown>).session_ids ?? [],
+      activityIds: (result as Record<string, unknown>).activity_ids ?? [],
+      deviceToken: nextDeviceToken,
     })
   } catch (error) {
     console.error('sync endpoint failed', error instanceof Error ? error.message : 'unknown')

@@ -13,6 +13,24 @@ import {
 export const SYNC_ALARM = "mindful-sync";
 let syncing = false;
 
+function randomHex(bytes = 32) {
+  const value = crypto.getRandomValues(new Uint8Array(bytes));
+  return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function stablePayloadHash(payload, rotationId) {
+  return sha256(JSON.stringify({
+    rotationId,
+    sessions: payload.sessions,
+    activities: payload.activities,
+  }));
+}
+
 function validEndpoint(sync) {
   try {
     const url = new URL(sync.supabaseUrl);
@@ -54,6 +72,11 @@ function updateAck(sync, state, batch, response) {
     retryCount: 0,
     retryAt: 0,
     status: "synced",
+    rotationId: "",
+    nextDeviceToken: "",
+    rotationPayloadHash: "",
+    rotationSessionIds: [],
+    rotationActivityIds: [],
   };
   for (const session of batch.sessions) {
     next.syncedSessions[session.id] = session.updatedAt;
@@ -104,7 +127,31 @@ export async function syncNow(now = Date.now()) {
 
     const activityState = stored[STORAGE_KEY];
     sync = reconcileSyncQueue(activityState, sync);
-    const batch = buildSyncBatch(activityState, sync, SYNC_BATCH_SIZE);
+    let batch;
+    if (sync.rotationId && sync.nextDeviceToken
+      && (sync.rotationSessionIds.length || sync.rotationActivityIds.length)) {
+      const sessionIds = new Set(sync.rotationSessionIds);
+      const activityIds = new Set(sync.rotationActivityIds);
+      batch = {
+        sessions: (Array.isArray(activityState?.sessions) ? activityState.sessions : [])
+          .filter((session) => sessionIds.has(session.id)),
+        activities: (Array.isArray(activityState?.activities) ? activityState.activities : [])
+          .filter((activity) => activityIds.has(activity.id)),
+      };
+      if (!batch.sessions.length && !batch.activities.length) {
+        sync = {
+          ...sync,
+          rotationId: "",
+          nextDeviceToken: "",
+          rotationPayloadHash: "",
+          rotationSessionIds: [],
+          rotationActivityIds: [],
+        };
+        batch = buildSyncBatch(activityState, sync, SYNC_BATCH_SIZE);
+      }
+    } else {
+      batch = buildSyncBatch(activityState, sync, SYNC_BATCH_SIZE);
+    }
     if (!batch.sessions.length && !batch.activities.length) {
       await chrome.storage.local.set({ [SYNC_STORAGE_KEY]: { ...sync, status: "synced", lastError: "" } });
       return true;
@@ -125,6 +172,31 @@ export async function syncNow(now = Date.now()) {
       return false;
     }
 
+    if (!sync.rotationId || !sync.nextDeviceToken || !sync.rotationPayloadHash) {
+      const rotationId = crypto.randomUUID();
+      const nextDeviceToken = randomHex();
+      const rotationPayloadHash = await stablePayloadHash(exported.payload, rotationId);
+      sync = {
+        ...sync,
+        rotationId,
+        nextDeviceToken,
+        rotationPayloadHash,
+        rotationSessionIds: batch.sessions.map((session) => session.id),
+        rotationActivityIds: batch.activities.map((activity) => activity.id),
+      };
+    }
+    const rotationPayloadHash = await stablePayloadHash(exported.payload, sync.rotationId);
+    if (rotationPayloadHash !== sync.rotationPayloadHash) {
+      await chrome.storage.local.set({
+        [SYNC_STORAGE_KEY]: {
+          ...sync,
+          status: "error",
+          lastError: "The pending sync batch changed. Retry after the pending operation is acknowledged.",
+        },
+      });
+      return false;
+    }
+
     await chrome.storage.local.set({ [SYNC_STORAGE_KEY]: { ...sync, status: "syncing", lastError: "" } });
     const response = await fetch(`${sync.supabaseUrl.replace(/\/+$/, "")}/functions/v1/sync`, {
       method: "POST",
@@ -133,7 +205,12 @@ export async function syncNow(now = Date.now()) {
         "apikey": sync.anonKey,
         "Authorization": `Bearer ${sync.deviceToken}`,
       },
-      body: JSON.stringify(exported.payload),
+      body: JSON.stringify({
+        ...exported.payload,
+        rotationId: sync.rotationId,
+        nextDeviceToken: sync.nextDeviceToken,
+        payloadHash: sync.rotationPayloadHash,
+      }),
     });
     let payload;
     try {
@@ -142,7 +219,12 @@ export async function syncNow(now = Date.now()) {
       payload = null;
     }
     if (!response.ok || payload?.ok !== true) throw responseError(payload, response.status);
-
+    if ((payload.rotationStatus !== "rotated" && payload.rotationStatus !== "replayed")
+      || typeof payload.deviceToken !== "string"
+      || !/^[0-9a-f]{64}$/i.test(payload.deviceToken)
+      || payload.deviceToken.toLowerCase() !== sync.nextDeviceToken) {
+      throw new Error("The sync service returned an invalid credential acknowledgement.");
+    }
     const latest = (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
     const ack = updateAck(sync, latest, batch, payload);
     await chrome.storage.local.set({ [SYNC_STORAGE_KEY]: ack });

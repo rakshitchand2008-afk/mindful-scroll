@@ -14,6 +14,11 @@ export function emptySyncState() {
     lastError: "",
     retryCount: 0,
     retryAt: 0,
+    rotationId: "",
+    nextDeviceToken: "",
+    rotationPayloadHash: "",
+    rotationSessionIds: [],
+    rotationActivityIds: [],
     pendingSessions: {},
     pendingActivities: {},
     syncedSessions: {},
@@ -46,6 +51,19 @@ export function normalizeSyncState(current) {
     lastError: typeof current.lastError === "string" ? current.lastError.slice(0, 500) : "",
     retryCount: Number.isSafeInteger(current.retryCount) && current.retryCount >= 0 ? current.retryCount : 0,
     retryAt: Number.isSafeInteger(current.retryAt) && current.retryAt >= 0 ? current.retryAt : 0,
+    rotationId: typeof current.rotationId === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(current.rotationId)
+      ? current.rotationId.toLowerCase() : "",
+    nextDeviceToken: typeof current.nextDeviceToken === "string"
+      && /^[0-9a-f]{64}$/i.test(current.nextDeviceToken)
+      ? current.nextDeviceToken.toLowerCase() : "",
+    rotationPayloadHash: typeof current.rotationPayloadHash === "string"
+      && /^[0-9a-f]{64}$/i.test(current.rotationPayloadHash)
+      ? current.rotationPayloadHash.toLowerCase() : "",
+    rotationSessionIds: Array.isArray(current.rotationSessionIds)
+      ? [...new Set(current.rotationSessionIds.filter(validId))] : [],
+    rotationActivityIds: Array.isArray(current.rotationActivityIds)
+      ? [...new Set(current.rotationActivityIds.filter(validId))] : [],
     pendingSessions: validVersionMap(current.pendingSessions),
     pendingActivities: validVersionMap(current.pendingActivities),
     syncedSessions: validVersionMap(current.syncedSessions),

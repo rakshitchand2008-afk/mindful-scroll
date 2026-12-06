@@ -49,3 +49,37 @@ test("malformed sync metadata is normalized without retaining invalid queue entr
   assert.deepEqual(state.pendingSessions, { valid: 20 });
   assert.deepEqual(state.syncedActivities, {});
 });
+
+test("a browser restart preserves a pending rotation operation", () => {
+  const state = normalizeSyncState({
+    ...emptySyncState(),
+    deviceToken: "a".repeat(64),
+    status: "syncing",
+    rotationId: "123e4567-e89b-42d3-a456-426614174000",
+    nextDeviceToken: "b".repeat(64),
+    rotationPayloadHash: "c".repeat(64),
+    rotationSessionIds: ["session-1"],
+    rotationActivityIds: ["activity-1"],
+  });
+
+  assert.equal(state.rotationId, "123e4567-e89b-42d3-a456-426614174000");
+  assert.equal(state.nextDeviceToken, "b".repeat(64));
+  assert.equal(state.rotationPayloadHash, "c".repeat(64));
+  assert.deepEqual(state.rotationSessionIds, ["session-1"]);
+  assert.deepEqual(state.rotationActivityIds, ["activity-1"]);
+});
+
+test("malformed pending rotation fields are discarded", () => {
+  const state = normalizeSyncState({
+    ...emptySyncState(),
+    rotationId: "not-a-uuid",
+    nextDeviceToken: "not-a-token",
+    rotationPayloadHash: "not-a-hash",
+    rotationSessionIds: ["ok", null],
+  });
+
+  assert.equal(state.rotationId, "");
+  assert.equal(state.nextDeviceToken, "");
+  assert.equal(state.rotationPayloadHash, "");
+  assert.deepEqual(state.rotationSessionIds, ["ok"]);
+});
